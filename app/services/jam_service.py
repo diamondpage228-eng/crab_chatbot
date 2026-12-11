@@ -39,13 +39,21 @@ async def generate_friday_jam(session: AsyncSession, bot: Bot) -> Jam | None:
         session, starts_at=starts_at, ends_at=ends_at, chat_id=settings.chat_id
     )
     slots = await repo.create_slots(session, jam.id, times, INSTRUMENTS)
+    # заполняем relationship напрямую: после commit объекты expire'ятся,
+    # а ленивое обращение к jam.slots в async-сессии вызовет MissingGreenlet
+    jam.slots = sorted(slots, key=lambda x: x.starts_at)
     await repo.deactivate_other_jams(session, keep_jam_id=jam.id)
     await session.commit()
 
     logger.info(f"Создан джем {jam.id}: {starts_at} — {ends_at}, слотов: {len(slots)}")
     await publish_or_update_table(session, bot, jam)
-    await session.commit()
+    await set_message_and_commit(session, bot, jam)
     return jam
+
+
+async def set_message_and_commit(session: AsyncSession, bot: Bot, jam: Jam) -> None:
+    """Резервная точка: id сообщения уже сохранён в publish_or_update_table, коммитим."""
+    await session.commit()
 
 
 def schedule_jobs(scheduler, bot: Bot) -> None:
