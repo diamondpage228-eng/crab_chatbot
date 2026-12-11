@@ -5,3 +5,5 @@ data/*.db
 logs/
 .pytest_cache/
 .venv/
+
+crab_chatbot.zip
