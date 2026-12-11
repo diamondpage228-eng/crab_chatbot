@@ -14,11 +14,6 @@ from app.db.engine import dispose_engine, get_session_factory, init_db
 from app.utils.now import now_msk
 
 
-@pytest.fixture()
-def anyio_backend():
-    return "asyncio"
-
-
 @pytest.fixture(autouse=True)
 def _isolated_env(tmp_path, monkeypatch):
     """Каждый тест — своя sqlite-файловая БД и детерминированные настройки."""
