@@ -1,0 +1,148 @@
+"""Репозиторий: доступ к данным (jam/slot/reminder).
+
+Все методы принимают готовую AsyncSession — транзакционностью управляет сервисный слой.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import Jam, Reminder, Slot
+
+
+async def get_active_jam(session: AsyncSession) -> Jam | None:
+    res = await session.execute(
+        select(Jam).where(Jam.is_active.is_(True)).order_by(Jam.starts_at.desc()).limit(1)
+    )
+    return res.scalar_one_or_none()
+
+
+async def get_jam_by_id(session: AsyncSession, jam_id: int) -> Jam | None:
+    res = await session.execute(select(Jam).where(Jam.id == jam_id))
+    return res.scalar_one_or_none()
+
+
+async def get_slot(session: AsyncSession, slot_id: int) -> Slot | None:
+    res = await session.execute(select(Slot).where(Slot.id == slot_id))
+    return res.scalar_one_or_none()
+
+
+async def get_user_slots_in_jam(session: AsyncSession, jam_id: int, user_id: int) -> list[Slot]:
+    res = await session.execute(
+        select(Slot).where(Slot.jam_id == jam_id, Slot.user_id == user_id)
+    )
+    return list(res.scalars().all())
+
+
+async def create_jam(
+    session: AsyncSession,
+    starts_at: datetime,
+    ends_at: datetime,
+    chat_id: int,
+) -> Jam:
+    jam = Jam(starts_at=starts_at, ends_at=ends_at, chat_id=chat_id, is_active=True)
+    session.add(jam)
+    await session.flush()
+    return jam
+
+
+async def create_slots(
+    session: AsyncSession,
+    jam_id: int,
+    times: list[tuple[datetime, datetime]],
+    instruments: list[str],
+) -> list[Slot]:
+    slots = [
+        Slot(jam_id=jam_id, instrument=inst, starts_at=starts, ends_at=ends)
+        for (starts, ends) in times
+        for inst in instruments
+    ]
+    session.add_all(slots)
+    await session.flush()
+    return slots
+
+
+async def deactivate_other_jams(session: AsyncSession, keep_jam_id: int) -> None:
+    await session.execute(
+        update(Jam)
+        .where(Jam.id != keep_jam_id, Jam.is_active.is_(True))
+        .values(is_active=False)
+    )
+
+
+async def set_jam_message(session: AsyncSession, jam_id: int, message_id: int) -> None:
+    await session.execute(update(Jam).where(Jam.id == jam_id).values(message_id=message_id))
+
+
+async def try_book_slot(
+    session: AsyncSession,
+    slot_id: int,
+    user_id: int,
+    user_name: str,
+    booked_at: datetime,
+) -> bool:
+    """Атомарное бронирование: UPDATE только если слот ещё свободен.
+
+    Защита от двойного бронирования на уровне одной SQL-операции
+    (условие user_id IS NULL). Возвращает True, если бронь удалась.
+    """
+    res = await session.execute(
+        update(Slot)
+        .where(Slot.id == slot_id, Slot.user_id.is_(None))
+        .values(user_id=user_id, user_name=user_name, booked_at=booked_at)
+    )
+    return res.rowcount == 1
+
+
+async def release_slot(session: AsyncSession, slot_id: int) -> bool:
+    res = await session.execute(
+        update(Slot)
+        .where(Slot.id == slot_id)
+        .values(user_id=None, user_name=None, booked_at=None)
+    )
+    return res.rowcount == 1
+
+
+async def release_user_slots(session: AsyncSession, jam_id: int, user_id: int) -> int:
+    res = await session.execute(
+        update(Slot)
+        .where(Slot.jam_id == jam_id, Slot.user_id == user_id)
+        .values(user_id=None, user_name=None, booked_at=None)
+    )
+    return res.rowcount
+
+
+async def reminder_exists(session: AsyncSession, slot_id: int) -> bool:
+    res = await session.execute(select(Reminder.id).where(Reminder.slot_id == slot_id))
+    return res.scalar_one_or_none() is not None
+
+
+async def mark_reminder_sent(session: AsyncSession, slot_id: int, sent_at: datetime) -> None:
+    session.add(Reminder(slot_id=slot_id, sent_at=sent_at))
+    await session.flush()
+
+
+async def slots_needing_reminders(
+    session: AsyncSession,
+    now: datetime,
+    deadline: datetime,
+) -> list[Slot]:
+    """Занятые слоты, которым пора отправить напоминание.
+
+    Условие: слот занят, напоминание ещё не отправлено,
+    сет ещё не начался (starts_at > now) и до начала осталось <= окно (starts_at <= deadline).
+    """
+    res = await session.execute(
+        select(Slot)
+        .outerjoin(Reminder, Reminder.slot_id == Slot.id)
+        .where(
+            Slot.user_id.is_not(None),
+            Reminder.id.is_(None),
+            Slot.starts_at > now,
+            Slot.starts_at <= deadline,
+        )
+    )
+    return list(res.scalars().all())

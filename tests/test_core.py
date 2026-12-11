@@ -1,0 +1,241 @@
+"""Тесты бизнес-логики (без сети): записи, правила, таблица, напоминания.
+
+Запуск: pytest -q
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta
+
+import pytest
+
+from app.db.engine import dispose_engine, get_session_factory, init_db
+from app.utils.now import now_msk
+
+
+@pytest.fixture()
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_env(tmp_path, monkeypatch):
+    """Каждый тест — своя sqlite-файловая БД и детерминированные настройки."""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/test.db")
+    monkeypatch.setenv("BOT_TOKEN", "test")
+    monkeypatch.setenv("CHAT_ID", "-100")
+    monkeypatch.setenv("ADMIN_IDS", "1")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    yield
+    asyncio.get_event_loop_policy()
+    # dispose синхронно невозможна без loop; просто сбросим фабрики в чистом виде ниже
+    monkeypatch.undo()
+    get_settings.cache_clear()
+
+
+def run(coro):
+    async def wrapper():
+        try:
+            await init_db()
+            return await coro()
+        finally:
+            await dispose_engine()
+
+    return asyncio.run(wrapper())
+
+
+# ---------- utils/now ----------
+
+def test_now_msk_is_naive():
+    dt = now_msk()
+    assert dt.tzinfo is None
+    # московское время на 3 часа впереди UTC
+    from datetime import timezone
+
+    utc_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    delta = (dt - utc_naive).total_seconds()
+    assert 2 * 3600 <= delta <= 4 * 3600
+
+
+# ---------- jam_time ----------
+
+def test_next_friday_always_friday():
+    from app.services.jam_time import next_friday
+
+    for h in range(0, 24, 5):
+        base = datetime(2026, 12, 14, h, 0)  # понедельник
+        nf = next_friday(base)
+        assert nf.weekday() == 4
+
+
+def test_slot_times_20_to_23_in_30min_slices():
+    from app.services.jam_time import build_slot_times
+
+    day = datetime(2026, 12, 18)  # пятница
+    times = build_slot_times(day, 20, 23, 30)
+    assert len(times) == 6
+    assert times[0] == (datetime(2026, 12, 18, 20, 0), datetime(2026, 12, 18, 20, 30))
+    assert times[-1] == (datetime(2026, 12, 18, 22, 30), datetime(2026, 12, 18, 23, 0))
+    assert all(t.tzinfo is None for pair in times for t in pair)
+
+
+# ---------- booking rules ----------
+
+FUTURE = datetime(2026, 12, 18, 20, 0)  # пятница, всегда в будущем относительно now (2026-12-12)
+
+
+def _make_jam_with_slots(session, n=3):
+    from app.db import repository as repo
+    from app.services.jam_time import INSTRUMENTS
+
+    async def inner():
+        async with get_session_factory()() as s:
+            times = [(FUTURE + timedelta(minutes=30 * i), FUTURE + timedelta(minutes=30 * (i + 1)))
+                     for i in range(n)]
+            jam = await repo.create_jam(s, FUTURE, times[-1][1], chat_id=-100)
+            slots = await repo.create_slots(s, jam.id, times, INSTRUMENTS[:2])
+            await s.commit()
+            return jam.id, [x.id for x in slots]
+
+    return run(inner)
+
+
+def test_book_success_and_one_per_user():
+    from app.db import repository as repo
+    from app.services.booking import book_slot
+
+    jam_id, slot_ids = _make_jam_with_slots(None)
+
+    async def inner():
+        async with get_session_factory()() as s:
+            jam = await repo.get_jam_by_id(s, jam_id)
+            r1 = await book_slot(s, jam, slot_ids[0], user_id=42, user_name="Ivan")
+            await s.commit()
+            assert r1.ok and r1.changed
+
+            # второй слот тем же юзером — отказ (один человек — одна запись)
+            r2 = await book_slot(s, jam, slot_ids[2], user_id=42, user_name="Ivan")
+            await s.commit()
+            assert not r2.ok and "уже записаны" in r2.message
+
+            # другой юзер на тот же слот — отказ (двойное бронирование)
+            r3 = await book_slot(s, jam, slot_ids[0], user_id=77, user_name="Petr")
+            await s.commit()
+            assert not r3.ok and "заняли" in r3.message
+
+            slot = await repo.get_slot(s, slot_ids[0])
+            assert slot.user_id == 42
+
+    run(inner)
+
+
+def test_cancel_own_only_and_release():
+    from app.db import repository as repo
+    from app.services.booking import book_slot, cancel_slot
+
+    jam_id, slot_ids = _make_jam_with_slots(None)
+
+    async def inner():
+        async with get_session_factory()() as s:
+            jam = await repo.get_jam_by_id(s, jam_id)
+            await book_slot(s, jam, slot_ids[0], 42, "Ivan")
+            await s.commit()
+
+            bad = await cancel_slot(s, jam, slot_ids[0], user_id=999)
+            assert not bad.ok
+
+            ok = await cancel_slot(s, jam, slot_ids[0], user_id=42)
+            await s.commit()
+            assert ok.ok and ok.changed
+            slot = await repo.get_slot(s, slot_ids[0])
+            assert slot.user_id is None and slot.is_free
+
+    run(inner)
+
+
+def test_cannot_book_past_slot():
+    from app.db import repository as repo
+    from app.services.booking import book_slot
+
+    async def make():
+        async with get_session_factory()() as s:
+            past = datetime(2026, 12, 11, 20, 0)
+            jam = await repo.create_jam(s, past, past + timedelta(hours=3), -100)
+            slots = await repo.create_slots(s, jam.id, [(past, past + timedelta(minutes=30))], ["🎸 Гитара"])
+            await s.commit()
+            return jam.id, slots[0].id
+
+    jam_id, slot_id = run(make)
+
+    async def inner():
+        async with get_session_factory()() as s:
+            jam = await repo.get_jam_by_id(s, jam_id)
+            r = await book_slot(s, jam, slot_id, 42, "Ivan")
+            assert not r.ok and "начался" in r.message
+
+    run(inner)
+
+
+# ---------- table rendering ----------
+
+def test_table_text_contains_slots_and_no_tz_conversion():
+    from app.db import repository as repo
+    from app.services.table import build_table_keyboard, build_table_text
+
+    jam_id, slot_ids = _make_jam_with_slots(None)
+
+    async def inner():
+        async with get_session_factory()() as s:
+            jam = await repo.get_jam_by_id(s, jam_id)
+            text = build_table_text(jam)
+            assert "20:00–20:30" in text  # ровно как в БД, без конвертаций
+            assert "свободно" in text
+            kb = build_table_keyboard(jam)
+            datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+            assert any(d.startswith("book:") for d in datas)
+
+    run(inner)
+
+
+# ---------- reminders ----------
+
+class FakeBot:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, chat_id, text, **kw):
+        self.sent.append((chat_id, text))
+
+
+def test_reminders_sent_once_within_window():
+    from app.db import repository as repo
+    from app.services.reminders import check_and_send_reminders
+
+    async def make():
+        async with get_session_factory()() as s:
+            now = now_msk()
+            # сет через 1 час — попадает в окно 2 часов
+            start = (now + timedelta(hours=1)).replace(second=0, microsecond=0)
+            jam = await repo.create_jam(s, start, start + timedelta(hours=3), -100)
+            slots = await repo.create_slots(s, jam.id, [(start, start + timedelta(minutes=30))], ["🥁 Барабаны"])
+            await repo.try_book_slot(s, slots[0].id, 42, "Ivan", now)
+            await s.commit()
+
+    run(make)
+
+    async def inner():
+        bot = FakeBot()
+        async with get_session_factory()() as s:
+            n1 = await check_and_send_reminders(s, bot)
+        assert n1 == 1
+        assert bot.sent[0][0] == 42
+        assert "через 2 часа" in bot.sent[0][1]
+        # повторный тик — не шлём снова
+        async with get_session_factory()() as s:
+            n2 = await check_and_send_reminders(s, bot)
+        assert n2 == 0
+
+    run(inner)

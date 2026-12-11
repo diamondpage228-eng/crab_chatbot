@@ -1,0 +1,65 @@
+"""Точка входа Telegram-бота записи на джемы.
+
+Запуск: python -m app.main
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from loguru import logger
+
+from app.config import get_settings
+from app.db.engine import dispose_engine, init_db
+from app.handlers import admin, user
+from app.services.jam_service import schedule_jobs
+from app.utils.logging import setup_logging
+
+
+async def main() -> None:
+    setup_logging()
+    settings = get_settings()
+
+    if not settings.bot_token:
+        raise RuntimeError("BOT_TOKEN не задан — скопируйте .env.example в .env и заполните.")
+    if not settings.chat_id:
+        raise RuntimeError("CHAT_ID не задан — укажите id чата канала для публикации таблицы.")
+
+    await init_db()
+    logger.info(f"DB ready: {settings.database_url}")
+
+    bot = Bot(
+        token=settings.bot_token,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    dp = Dispatcher()
+    dp.include_router(admin.router)  # админ-команды раньше пользовательских callback'ов
+    dp.include_router(user.router)
+
+    # Планировщик живёт в московской зоне; datetime в БД — naive МСК,
+    # поэтому все пороги (slot.starts_at и т.п.) согласованы с этой зоной.
+    scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
+    schedule_jobs(scheduler, bot)
+    scheduler.start()
+    logger.info("APScheduler запущен (Europe/Moscow)")
+
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+        logger.info("Бот запущен, polling...")
+        await dp.start_polling(bot)
+    finally:
+        scheduler.shutdown(wait=False)
+        await bot.session.close()
+        await dispose_engine()
+        logger.info("Бот остановлен")
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        logger.info("Exit")

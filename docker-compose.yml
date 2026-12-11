@@ -1,0 +1,29 @@
+services:
+  bot:
+    build: .
+    container_name: jam-bot
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # bind mount для разработки: код и данные на хосте
+      - .:/bot
+      - ./data:/bot/data
+      - ./logs:/bot/logs
+    environment:
+      - DATABASE_URL=sqlite+aiosqlite:///./data/jam.db
+      - TZ=Europe/Moscow
+
+  # Прод-вариант: раскомментируйте postgres и поменяйте DATABASE_URL в .env
+  # db:
+  #   image: postgres:16-alpine
+  #   container_name: jam-db
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_USER: jam
+  #     POSTGRES_PASSWORD: jam
+  #     POSTGRES_DB: jams
+  #   volumes:
+  #     - pgdata:/var/lib/postgresql/data
+  #
+  # volumes:
+  #   pgdata:
