@@ -9,20 +9,28 @@ from datetime import datetime
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.db.models import Jam, Reminder, Slot
 
 
 async def get_active_jam(session: AsyncSession) -> Jam | None:
+    """Активный джем вместе со слотами (без lazy IO — безопасно для asyncio)."""
     res = await session.execute(
-        select(Jam).where(Jam.is_active.is_(True)).order_by(Jam.starts_at.desc()).limit(1)
+        select(Jam)
+        .where(Jam.is_active.is_(True))
+        .options(selectinload(Jam.slots))
+        .order_by(Jam.starts_at.desc())
+        .limit(1)
     )
-    return res.scalar_one_or_none()
+    return res.unique().scalar_one_or_none()
 
 
 async def get_jam_by_id(session: AsyncSession, jam_id: int) -> Jam | None:
-    res = await session.execute(select(Jam).where(Jam.id == jam_id))
-    return res.scalar_one_or_none()
+    res = await session.execute(
+        select(Jam).where(Jam.id == jam_id).options(selectinload(Jam.slots))
+    )
+    return res.unique().scalar_one_or_none()
 
 
 async def get_slot(session: AsyncSession, slot_id: int) -> Slot | None:
