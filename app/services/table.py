@@ -53,7 +53,7 @@ def _cell(s: Slot | None, user_id: int | None) -> tuple[str, str]:
     return (f"{icon}✅{name}", f"taken:{s.id}")
 
 
-def upcoming_sets(jam: Jam, now: datetime | None = None) -> list[Slot]:
+def upcoming_sets(jam: Jam, now: datetime | None = None) -> list[tuple[datetime, dict[str, Slot]]]:
     """Слоты ещё не начавшихся сетов, сгруппированные по времени старта.
 
     Возвращает список строк: [(starts_at, {instrument: Slot}), ...].

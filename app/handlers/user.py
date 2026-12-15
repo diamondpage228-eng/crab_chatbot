@@ -81,7 +81,6 @@ async def cb_taken(cb: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("book:"))
 async def cb_book(cb: CallbackQuery) -> None:
-    from aiogram.exceptions import TelegramRetryAfter
     from sqlalchemy.exc import IntegrityError
 
     from app.db.engine import session_scope
@@ -108,26 +107,15 @@ async def cb_book(cb: CallbackQuery) -> None:
         if result.changed:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
-                try:
-                    # user_id передаём, чтобы СВОЙ слот подсветился кнопкой ❌
-                    await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
-                except TelegramRetryAfter as e:
-                    # Флуд-контроль Telegram (edit раз в секунду в одном чате):
-                    # бронь НЕ откатываем, таблицу дорисует следующий апдейт / /refresh
-                    logger.warning(f"Таблица не обновлена (flood control): {e}")
-                    await cb.answer(
-                        result.message + "\n⏳ Таблица обновится через пару секунд.",
-                        show_alert=True,
-                    )
-                    break
+                # user_id передаём, чтобы СВОЙ слот подсветился кнопкой ❌ с ником.
+                # publish_or_update_table сам перехватывает flood control (False).
+                await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
         await cb.answer(result.message, show_alert=not result.ok)
         break
 
 
 @router.callback_query(F.data.startswith("cancel:"))
 async def cb_cancel(cb: CallbackQuery) -> None:
-    from aiogram.exceptions import TelegramRetryAfter
-
     from app.db.engine import session_scope
 
     slot_id = int(cb.data.split(":", 1)[1])
@@ -142,14 +130,6 @@ async def cb_cancel(cb: CallbackQuery) -> None:
         if result.changed:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
-                try:
-                    await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
-                except TelegramRetryAfter as e:
-                    logger.warning(f"Таблица не обновлена (flood control): {e}")
-                    await cb.answer(
-                        result.message + "\n⏳ Таблица обновится через пару секунд.",
-                        show_alert=True,
-                    )
-                    break
+                await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
         await cb.answer(result.message, show_alert=not result.ok)
         break

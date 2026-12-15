@@ -28,6 +28,9 @@ async def publish_or_update_table(
             msg = await bot.send_message(
                 chat_id=jam.chat_id, text=text, reply_markup=markup
             )
+        except TelegramRetryAfter as e:
+            logger.warning(f"Таблица не опубликована (flood control): {e}")
+            return False
         except TelegramAPIError as e:
             logger.error(f"Не удалось опубликовать таблицу: {e}")
             return False
@@ -44,14 +47,16 @@ async def publish_or_update_table(
         )
         logger.info(f"Таблица джама {jam.id} обновлена (edit_message_text)")
         return True
+    except TelegramRetryAfter as e:
+        # Флуд-контроль Telegram (edit ~раз в секунду в одном чате):
+        # новое сообщение шить нельзя — это только усилит лимит.
+        # Бронь в БД уже сохранена; таблицу дорисует следующий апдейт / /refresh.
+        logger.warning(f"Таблица не обновлена (flood control): {e}")
+        return False
     except TelegramAPIError as e:
         # "message is not modified" — не ошибка, просто содержимое совпадает
         if "message is not modified" in str(e).lower():
             return True
-        # Flood control (TelegramRetryAfter): новое сообщение шить нельзя —
-        # это только усилит лимит. Пробрасываем: вызывающий решит сам.
-        if isinstance(e, TelegramRetryAfter):
-            raise
         logger.warning(f"edit_message_text не удался ({e}), публикуем новое сообщение")
         # Сообщение могли удалить в чате — шлём новое и запоминаем id
         try:
