@@ -104,19 +104,35 @@ async def set_jam_message(session: AsyncSession, jam_id: int, message_id: int) -
 
 async def try_book_slot(
     session: AsyncSession,
+    jam_id: int,
     slot_id: int,
     user_id: int,
     user_name: str,
     booked_at: datetime,
 ) -> bool:
-    """Атомарное бронирование: UPDATE только если слот ещё свободен.
+    """Атомарное бронирование ОДНИМ SQL-запросом.
 
-    Защита от двойного бронирования на уровне одной SQL-операции
-    (условие user_id IS NULL). Возвращает True, если бронь удалась.
+    Условия в WHERE закрывают обе гонки без отдельной проверки SELECT'ом:
+    - слот свободен (user_id IS NULL) — защита от двойного бронирования;
+    - у пользователя НЕТ другой записи в этом джеме (NOT EXISTS) —
+      правило «один человек — одна запись» выполняется на уровне БД,
+      даже если два клика/два процесса пришли одновременно.
+    Возвращает True, если бронь удалась.
     """
+    already = (
+        select(Slot.id)
+        .where(Slot.jam_id == jam_id, Slot.user_id == user_id)
+        .limit(1)
+        .exists()
+    )
     res = await session.execute(
         update(Slot)
-        .where(Slot.id == slot_id, Slot.user_id.is_(None))
+        .where(
+            Slot.id == slot_id,
+            Slot.jam_id == jam_id,
+            Slot.user_id.is_(None),
+            ~already,
+        )
         .values(user_id=user_id, user_name=user_name, booked_at=booked_at)
     )
     return res.rowcount == 1

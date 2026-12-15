@@ -54,7 +54,8 @@ async def cmd_refresh(message: Message) -> None:
         if jam is None:
             await message.answer("Активный джем не найден. Сначала /gen")
             return
-        ok = await publish_or_update_table(session, message.bot, jam)
+        fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+        ok = await publish_or_update_table(session, message.bot, fresh or jam)
         await message.answer("🔄 Таблица обновлена." if ok else "❌ Не удалось обновить таблицу.")
         break
 
@@ -77,7 +78,9 @@ async def cmd_release(message: Message, command: CommandObject) -> None:
         if result.changed:
             jam = await repo.get_active_jam(session)
             if jam is not None:
-                await publish_or_update_table(session, message.bot, jam)
+                fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+                if fresh is not None:
+                    await publish_or_update_table(session, message.bot, fresh)
         break
 
 

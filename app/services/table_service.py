@@ -16,10 +16,12 @@ from app.db.models import Jam
 from app.services.table import build_table_keyboard, build_table_text
 
 
-async def publish_or_update_table(session: AsyncSession, bot: Bot, jam: Jam) -> bool:
+async def publish_or_update_table(
+    session: AsyncSession, bot: Bot, jam: Jam, user_id: int | None = None
+) -> bool:
     """Отправляет/обновляет карточку таблицы. True при успехе."""
     text = build_table_text(jam)
-    markup = build_table_keyboard(jam)
+    markup = build_table_keyboard(jam, user_id=user_id)
 
     if jam.message_id is None:
         try:

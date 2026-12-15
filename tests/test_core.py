@@ -32,9 +32,14 @@ def _isolated_env(tmp_path, monkeypatch):
 
 
 def run(coro):
+    """Запустить корутину ИЛИ async-функцию (фабрику) в чистом event loop."""
+    import inspect
+
     async def wrapper():
         try:
             await init_db()
+            if inspect.iscoroutine(coro):
+                return await coro
             return await coro()
         finally:
             await dispose_engine()
@@ -79,10 +84,11 @@ def test_slot_times_20_to_23_in_30min_slices():
 
 # ---------- booking rules ----------
 
-FUTURE = datetime(2026, 12, 18, 20, 0)  # пятница, всегда в будущем относительно now (2026-12-12)
+# «будущая пятница» относительно текущего момента — сеты всегда актуальны для таблицы
+FUTURE = (now_msk() + timedelta(days=(4 - now_msk().weekday()) % 7 or 7)).replace(hour=20, minute=0, second=0, microsecond=0)
 
 
-def _make_jam_with_slots(session, n=3):
+def _make_jam_with_slots(session, n=4):
     from app.db import repository as repo
     from app.services.jam_time import INSTRUMENTS
 
@@ -91,7 +97,7 @@ def _make_jam_with_slots(session, n=3):
             times = [(FUTURE + timedelta(minutes=30 * i), FUTURE + timedelta(minutes=30 * (i + 1)))
                      for i in range(n)]
             jam = await repo.create_jam(s, FUTURE, times[-1][1], chat_id=-100)
-            slots = await repo.create_slots(s, jam.id, times, INSTRUMENTS[:2])
+            slots = await repo.create_slots(s, jam.id, times, INSTRUMENTS)
             await s.commit()
             return jam.id, [x.id for x in slots]
 
@@ -177,22 +183,69 @@ def test_cannot_book_past_slot():
 # ---------- table rendering ----------
 
 def test_table_text_contains_slots_and_no_tz_conversion():
+    from datetime import timedelta
+
     from app.db import repository as repo
     from app.services.table import build_table_keyboard, build_table_text
+    from app.utils.now import now_msk
 
     jam_id, slot_ids = _make_jam_with_slots(None)
 
     async def inner():
         async with get_session_factory()() as s:
             jam = await repo.get_jam_by_id(s, jam_id)
-            text = build_table_text(jam)
+            # фиксируем «сейчас» так, чтобы все сеты джема были в будущем
+            fake_now = min(x.starts_at for x in jam.slots) - timedelta(hours=1)
+            text = build_table_text(jam, now=fake_now)
             assert "20:00" in text and "21:30" in text  # ровно как в БД, без конвертаций
-            kb = build_table_keyboard(jam)
-            texts = [b.text for row in kb.inline_keyboard for b in row]
-            datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+            kb = build_table_keyboard(jam, user_id=None, now=fake_now)
+            rows = kb.inline_keyboard
+            datas = [b.callback_data for row in rows for b in row]
+            texts = [b.text for row in rows for b in row]
             assert any(d.startswith("book:") for d in datas)
-            assert "🕓 20:00" in texts  # заголовок блока с временем первого сета
+            # один ряд = один таймслот: первая кнопка ряда — время сета
+            assert rows[0][0].text == "🕗 20:00"
+            assert rows[1][0].text == "🕗 20:30"
+            assert len(rows) == 4  # 4 сета по 30 минут
             assert all(len(t) <= 16 for t in texts)  # компактные кнопки
+
+    run(inner)
+
+
+def test_past_sets_hidden_from_table():
+    """Сеты, которые уже начались, не должны быть в таблице."""
+    from datetime import timedelta
+
+    from app.db import repository as repo
+    from app.services.table import build_table_keyboard
+    from app.utils.now import now_msk
+
+    # слоты относительно реального «сейчас»: один прошёл, один в будущем
+    async def make():
+        from app.db.engine import session_scope
+
+        async for s in session_scope():
+            n = now_msk()
+            jam = await repo.create_jam(s, n + timedelta(hours=2), n + timedelta(hours=5), -100)
+            past = await repo.create_slots(
+                s, jam.id, [(n - timedelta(minutes=30), n)], ["Гитара"]
+            )
+            fut = await repo.create_slots(
+                s, jam.id, [(n + timedelta(hours=3), n + timedelta(hours=4))], ["Гитара"]
+            )
+            await s.commit()
+            return jam.id, past[0].id, fut[0].id
+
+    jam_id, past_id, fut_id = run(make)
+
+    async def inner():
+        async with get_session_factory()() as s:
+            jam = await repo.get_jam_by_id(s, jam_id)
+            kb = build_table_keyboard(jam)
+            datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+            assert f"book:{fut_id}" in datas
+            assert f"book:{past_id}" not in datas
+            assert len(kb.inline_keyboard) == 1  # только будущий сет
 
     run(inner)
 
@@ -218,7 +271,7 @@ def test_reminders_sent_once_within_window():
             start = (now + timedelta(hours=1)).replace(second=0, microsecond=0)
             jam = await repo.create_jam(s, start, start + timedelta(hours=3), -100)
             slots = await repo.create_slots(s, jam.id, [(start, start + timedelta(minutes=30))], ["🥁 Барабаны"])
-            await repo.try_book_slot(s, slots[0].id, 42, "Ivan", now)
+            await repo.try_book_slot(s, jam_id=jam.id, slot_id=slots[0].id, user_id=42, user_name="Ivan", booked_at=now)
             await s.commit()
 
     run(make)

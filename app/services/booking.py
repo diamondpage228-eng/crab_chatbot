@@ -59,12 +59,24 @@ async def book_slot(
 
     booked = await repo.try_book_slot(
         session,
+        jam_id=jam.id,
         slot_id=slot.id,
         user_id=user_id,
         user_name=user_name,
         booked_at=now,
     )
     if not booked:
+        # Либо слот успели занять, либо у пользователя уже есть запись
+        # (проверка NOT EXISTS внутри UPDATE — без гонок).
+        mine = await repo.get_user_slots_in_jam(session, jam.id, user_id)
+        if mine:
+            s = mine[0]
+            return BookingResult(
+                False,
+                f"✋ Вы уже записаны на этот джем: "
+                f"{s.starts_at:%H:%M}–{s.ends_at:%H:%M}, {s.instrument}.\n"
+                f"Сначала отмените текущую запись (кнопка ❌).",
+            )
         return BookingResult(False, "😔 Увы, этот слот только что заняли. Выберите другой.")
 
     # Фиксируем бронь СРАЗУ, чтобы уникальный индекс uq_slots_jam_user

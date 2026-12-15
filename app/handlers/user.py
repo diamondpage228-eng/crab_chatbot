@@ -109,11 +109,17 @@ async def cb_book(cb: CallbackQuery) -> None:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
                 try:
-                    await publish_or_update_table(session, cb.bot, fresh)
+                    # user_id передаём, чтобы СВОЙ слот подсветился кнопкой ❌
+                    await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
                 except TelegramRetryAfter as e:
                     # Флуд-контроль Telegram (edit раз в секунду в одном чате):
                     # бронь НЕ откатываем, таблицу дорисует следующий апдейт / /refresh
                     logger.warning(f"Таблица не обновлена (flood control): {e}")
+                    await cb.answer(
+                        result.message + "\n⏳ Таблица обновится через пару секунд.",
+                        show_alert=True,
+                    )
+                    break
         await cb.answer(result.message, show_alert=not result.ok)
         break
 
@@ -137,8 +143,13 @@ async def cb_cancel(cb: CallbackQuery) -> None:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
                 try:
-                    await publish_or_update_table(session, cb.bot, fresh)
+                    await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
                 except TelegramRetryAfter as e:
                     logger.warning(f"Таблица не обновлена (flood control): {e}")
+                    await cb.answer(
+                        result.message + "\n⏳ Таблица обновится через пару секунд.",
+                        show_alert=True,
+                    )
+                    break
         await cb.answer(result.message, show_alert=not result.ok)
         break
