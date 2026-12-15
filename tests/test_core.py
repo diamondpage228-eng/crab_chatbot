@@ -186,11 +186,13 @@ def test_table_text_contains_slots_and_no_tz_conversion():
         async with get_session_factory()() as s:
             jam = await repo.get_jam_by_id(s, jam_id)
             text = build_table_text(jam)
-            assert "20:00–20:30" in text  # ровно как в БД, без конвертаций
-            assert "свободно" in text
+            assert "20:00" in text and "23:00" in text  # ровно как в БД, без конвертаций
             kb = build_table_keyboard(jam)
+            texts = [b.text for row in kb.inline_keyboard for b in row]
             datas = [b.callback_data for row in kb.inline_keyboard for b in row]
             assert any(d.startswith("book:") for d in datas)
+            assert "🕓 20:00" in texts  # заголовок блока с временем первого сета
+            assert all(len(t) <= 16 for t in texts)  # компактные кнопки
 
     run(inner)
 
