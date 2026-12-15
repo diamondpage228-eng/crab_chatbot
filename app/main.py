@@ -9,6 +9,7 @@ import asyncio
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from loguru import logger
@@ -25,16 +26,24 @@ async def main() -> None:
     settings = get_settings()
 
     if not settings.bot_token:
-        raise RuntimeError("BOT_TOKEN не задан — скопируйте .env в .env и заполните.")
+        raise RuntimeError("BOT_TOKEN не задан — скопируйте .env.example в .env и заполните.")
     if not settings.chat_id:
         raise RuntimeError("CHAT_ID не задан — укажите id чата канала для публикации таблицы.")
 
     await init_db()
     logger.info(f"DB ready: {settings.database_url}")
 
+    session = None
+    if settings.proxy_url:
+        from aiohttp_socks import ProxyConnector
+
+        session = AiohttpSession(proxy_connector=ProxyConnector.from_url(settings.proxy_url))
+        logger.info(f"Сессия через прокси: {settings.proxy_url}")
+
     bot = Bot(
         token=settings.bot_token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+        session=session,
     )
     dp = Dispatcher()
     dp.include_router(admin.router)  # админ-команды раньше пользовательских callback'ов

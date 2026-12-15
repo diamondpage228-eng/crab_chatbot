@@ -22,6 +22,13 @@ class Settings(BaseSettings):
     # Список Telegram user id администраторов через запятую: "123,456"
     admin_ids: str = ""
 
+    # --- Прокси (опционально) ---
+    # Примеры:
+    #   socks5://user:pass@host:1080
+    #   socks5://host.docker.internal:10808   (прокси на хосте Windows, из контейнера Docker)
+    # Пусто = без прокси.
+    proxy_url: str = ""
+
     # --- База данных ---
     # Локально: sqlite+aiosqlite:///./data/jam.db
     # Прод:     postgresql+asyncpg://user:pass@host:5432/jams
