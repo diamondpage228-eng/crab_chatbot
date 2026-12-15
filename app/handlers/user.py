@@ -5,6 +5,7 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
+from loguru import logger
 
 from app.db import repository as repo
 from app.services.booking import book_slot, cancel_slot
@@ -80,6 +81,9 @@ async def cb_taken(cb: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("book:"))
 async def cb_book(cb: CallbackQuery) -> None:
+    from aiogram.exceptions import TelegramRetryAfter
+    from sqlalchemy.exc import IntegrityError
+
     from app.db.engine import session_scope
 
     slot_id = int(cb.data.split(":", 1)[1])
@@ -91,17 +95,33 @@ async def cb_book(cb: CallbackQuery) -> None:
         if jam is None:
             await cb.answer("Набор на джем сейчас закрыт.", show_alert=True)
             return
-        result = await book_slot(session, jam, slot_id, user_id, user_name)
+        try:
+            result = await book_slot(session, jam, slot_id, user_id, user_name)
+        except IntegrityError:
+            # Гонка/дубль: уникальный индекс uq_slots_jam_user не дал второй записи
+            await session.rollback()
+            await cb.answer(
+                "✋ У вас уже есть запись на этот джем — вторая невозможна.",
+                show_alert=True,
+            )
+            break
         if result.changed:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
-                await publish_or_update_table(session, cb.bot, fresh)
+                try:
+                    await publish_or_update_table(session, cb.bot, fresh)
+                except TelegramRetryAfter as e:
+                    # Флуд-контроль Telegram (edit раз в секунду в одном чате):
+                    # бронь НЕ откатываем, таблицу дорисует следующий апдейт / /refresh
+                    logger.warning(f"Таблица не обновлена (flood control): {e}")
         await cb.answer(result.message, show_alert=not result.ok)
         break
 
 
 @router.callback_query(F.data.startswith("cancel:"))
 async def cb_cancel(cb: CallbackQuery) -> None:
+    from aiogram.exceptions import TelegramRetryAfter
+
     from app.db.engine import session_scope
 
     slot_id = int(cb.data.split(":", 1)[1])
@@ -116,6 +136,9 @@ async def cb_cancel(cb: CallbackQuery) -> None:
         if result.changed:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
-                await publish_or_update_table(session, cb.bot, fresh)
+                try:
+                    await publish_or_update_table(session, cb.bot, fresh)
+                except TelegramRetryAfter as e:
+                    logger.warning(f"Таблица не обновлена (flood control): {e}")
         await cb.answer(result.message, show_alert=not result.ok)
         break

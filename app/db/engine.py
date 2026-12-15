@@ -66,6 +66,10 @@ async def init_db() -> None:
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    # Доп. миграции для уже существующих БД (уникальный индекс и чистка дубликатов)
+    from app.services.migration import ensure_schema_upgrades
+
+    await ensure_schema_upgrades(engine)
 
 
 async def dispose_engine() -> None:

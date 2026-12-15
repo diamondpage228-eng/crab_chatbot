@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,6 +46,10 @@ async def publish_or_update_table(session: AsyncSession, bot: Bot, jam: Jam) -> 
         # "message is not modified" — не ошибка, просто содержимое совпадает
         if "message is not modified" in str(e).lower():
             return True
+        # Flood control (TelegramRetryAfter): новое сообщение шить нельзя —
+        # это только усилит лимит. Пробрасываем: вызывающий решит сам.
+        if isinstance(e, TelegramRetryAfter):
+            raise
         logger.warning(f"edit_message_text не удался ({e}), публикуем новое сообщение")
         # Сообщение могли удалить в чате — шлём новое и запоминаем id
         try:

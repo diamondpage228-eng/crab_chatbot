@@ -43,7 +43,10 @@ async def book_slot(
     if slot.starts_at <= now:
         return BookingResult(False, "❗ Этот сет уже начался или прошёл.")
 
-    # Правило: один человек — одна запись за джем
+    # Правило: один человек — одна запись за джем.
+    # Проверка идёт ПРЯМЫМ SELECT по таблице (не по кэшированным объектам):
+    # try_book_slot/release_slot выполняют bulk-UPDATE, и без этого ORM-объекты
+    # в памяти могли бы остаться устаревшими.
     mine = await repo.get_user_slots_in_jam(session, jam.id, user_id)
     if mine:
         s = mine[0]
@@ -51,7 +54,7 @@ async def book_slot(
             False,
             f"✋ Вы уже записаны на этот джем: "
             f"{s.starts_at:%H:%M}–{s.ends_at:%H:%M}, {s.instrument}.\n"
-            f"Сначала отмените текущую запись.",
+            f"Сначала отмените текущую запись (кнопка ❌).",
         )
 
     booked = await repo.try_book_slot(
@@ -63,6 +66,10 @@ async def book_slot(
     )
     if not booked:
         return BookingResult(False, "😔 Увы, этот слот только что заняли. Выберите другой.")
+
+    # Фиксируем бронь СРАЗУ, чтобы уникальный индекс uq_slots_jam_user
+    # отработал здесь же (иначе IntegrityError всплыл бы позже, вне контроля).
+    await session.flush()
 
     return BookingResult(
         True,

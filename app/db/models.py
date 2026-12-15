@@ -60,6 +60,12 @@ class Slot(Base):
 
     jam: Mapped["Jam"] = relationship(back_populates="slots")
 
+    __table_args__ = (
+        # Жёсткое правило «один человек — одна запись за джем» на уровне БД:
+        # NULL (свободные слоты) в уникальном индексе не участвуют.
+        UniqueConstraint("jam_id", "user_id", name="uq_slots_jam_user"),
+    )
+
     @property
     def is_free(self) -> bool:
         return self.user_id is None
