@@ -25,7 +25,7 @@ async def main() -> None:
     settings = get_settings()
 
     if not settings.bot_token:
-        raise RuntimeError("BOT_TOKEN не задан — скопируйте .env.example в .env и заполните.")
+        raise RuntimeError("BOT_TOKEN не задан — скопируйте .env в .env и заполните.")
     if not settings.chat_id:
         raise RuntimeError("CHAT_ID не задан — укажите id чата канала для публикации таблицы.")
 

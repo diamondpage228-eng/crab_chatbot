@@ -59,7 +59,7 @@ app/
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # заполнить BOT_TOKEN, CHAT_ID, ADMIN_IDS
+cp .env .env   # заполнить BOT_TOKEN, CHAT_ID, ADMIN_IDS
 python -m app.main
 ```
 
