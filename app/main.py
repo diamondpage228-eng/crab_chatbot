@@ -9,7 +9,6 @@ import asyncio
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
-from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from loguru import logger
@@ -19,6 +18,7 @@ from app.db.engine import dispose_engine, init_db
 from app.handlers import admin, user
 from app.services.jam_service import schedule_jobs
 from app.utils.logging import setup_logging
+from app.utils.telegram_session import build_session
 
 
 async def main() -> None:
@@ -33,12 +33,13 @@ async def main() -> None:
     await init_db()
     logger.info(f"DB ready: {settings.database_url}")
 
-    session = None
-    if settings.proxy_url:
-        from aiohttp_socks import ProxyConnector
-
-        session = AiohttpSession(proxy_connector=ProxyConnector.from_url(settings.proxy_url))
-        logger.info(f"Сессия через прокси: {settings.proxy_url}")
+    # Прокси (PROXY_URL) либо прямой IP-фолбэк для api.telegram.org
+    # (TELEGRAM_IP_FALLBACK, включён по умолчанию) — см. app/utils/telegram_session.py
+    session = build_session(
+        settings.proxy_url,
+        ip_fallback=settings.telegram_ip_fallback,
+        telegram_ips=settings.telegram_ip_list,
+    )
 
     bot = Bot(
         token=settings.bot_token,

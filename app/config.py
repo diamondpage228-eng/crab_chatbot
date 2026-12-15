@@ -23,11 +23,23 @@ class Settings(BaseSettings):
     admin_ids: str = ""
 
     # --- Прокси (опционально) ---
-    # Примеры:
-    #   socks5://user:pass@host:1080
-    #   socks5://host.docker.internal:10808   (прокси на хосте Windows, из контейнера Docker)
+    # Формат — обычный URL прокси, поддерживаемый aiohttp-socks / aiohttp:
+    #   socks5://user:pass@host:1080          (приватный SOCKS5)
+    #   socks5://host.docker.internal:10808   (локальный прокси-клиент на хосте Windows)
+    #   http://user:pass@host:3128            (HTTP/CONNECT-прокси, в т.ч. платные резидентные)
     # Пусто = без прокси.
     proxy_url: str = ""
+
+    # --- Резервные IP для api.telegram.org (обход DNS-блокировок) ---
+    # Если Telegram блокируется подменой DNS, можно ходить напрямую по IP.
+    # true = разрешить переключение на IP-режим при сетевой ошибке.
+    telegram_ip_fallback: bool = True
+    # Список IP api.telegram.org через запятую (по умолчанию — известные публичные).
+    telegram_ips: str = "149.154.167.220,149.154.166.110,91.108.56.130"
+
+    @property
+    def telegram_ip_list(self) -> list[str]:
+        return [x.strip() for x in self.telegram_ips.split(",") if x.strip()]
 
     # --- База данных ---
     # Локально: sqlite+aiosqlite:///./data/jam.db
