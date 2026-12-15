@@ -117,6 +117,7 @@ async def cb_free(cb: CallbackQuery) -> None:
         result = await admin_release_slot(session, slot_id)
         jam = await repo.get_active_jam(session)
         if jam is not None:
-            await publish_or_update_table(session, cb.bot, jam)
+            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+            await publish_or_update_table(session, cb.bot, fresh or jam)
         await cb.answer(result.message, show_alert=True)
         break

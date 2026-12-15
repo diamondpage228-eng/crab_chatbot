@@ -93,7 +93,9 @@ async def cb_book(cb: CallbackQuery) -> None:
             return
         result = await book_slot(session, jam, slot_id, user_id, user_name)
         if result.changed:
-            await publish_or_update_table(session, cb.bot, jam)
+            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+            if fresh is not None:
+                await publish_or_update_table(session, cb.bot, fresh)
         await cb.answer(result.message, show_alert=not result.ok)
         break
 
@@ -112,6 +114,8 @@ async def cb_cancel(cb: CallbackQuery) -> None:
             return
         result = await cancel_slot(session, jam, slot_id, user_id)
         if result.changed:
-            await publish_or_update_table(session, cb.bot, jam)
+            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+            if fresh is not None:
+                await publish_or_update_table(session, cb.bot, fresh)
         await cb.answer(result.message, show_alert=not result.ok)
         break

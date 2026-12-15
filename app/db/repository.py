@@ -38,6 +38,23 @@ async def get_slot(session: AsyncSession, slot_id: int) -> Slot | None:
     return res.scalar_one_or_none()
 
 
+async def get_jam_with_fresh_slots(session: AsyncSession, jam_id: int) -> Jam | None:
+    """Джем + слоты в актуальном состоянии (после bulk-UPDATE броней/освобождений).
+
+    try_book_slot/release_slot выполняют UPDATE напрямую, минуя объекты ORM;
+    с expire_on_commit=False они остались бы устаревшими в identity map.
+    session.refresh() принудительно перечитывает строки — без lazy IO и
+    MissingGreenlet.
+    """
+    await session.rollback()  # завершаем текущую транзакцию, перечитаем свежую
+    jam = await get_jam_by_id(session, jam_id)
+    if jam is not None:
+        await session.refresh(jam)
+        for slot in jam.slots:
+            await session.refresh(slot)
+    return jam
+
+
 async def get_user_slots_in_jam(session: AsyncSession, jam_id: int, user_id: int) -> list[Slot]:
     res = await session.execute(
         select(Slot).where(Slot.jam_id == jam_id, Slot.user_id == user_id)
