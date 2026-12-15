@@ -7,6 +7,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from loguru import logger
 
+from app.config import get_settings
 from app.db import repository as repo
 from app.services.booking import book_slot, cancel_slot
 from app.services.table_service import publish_or_update_table
@@ -104,12 +105,17 @@ async def cb_book(cb: CallbackQuery) -> None:
                 show_alert=True,
             )
             break
-        if result.changed:
+        if result.changed or get_settings().force_table_refresh_on_book:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
                 # user_id передаём, чтобы СВОЙ слот подсветился кнопкой ❌ с ником.
                 # publish_or_update_table сам перехватывает flood control (False).
-                await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
+                ok = await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
+                if not ok:
+                    logger.warning(
+                        f"Таблица после book slot={slot_id} не обновлена "
+                        f"(flood/API); message_id={jam.message_id}"
+                    )
         await cb.answer(result.message, show_alert=not result.ok)
         break
 
@@ -127,7 +133,7 @@ async def cb_cancel(cb: CallbackQuery) -> None:
             await cb.answer("Активный джем не найден.", show_alert=True)
             return
         result = await cancel_slot(session, jam, slot_id, user_id)
-        if result.changed:
+        if result.changed or get_settings().force_table_refresh_on_book:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
                 await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)

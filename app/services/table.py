@@ -4,12 +4,11 @@
 
 Структура клавиатуры — ОДИН РЯД НА ТАЙМСЛОТ, колонки = инструменты:
 
-    [🕗 20:00] [🎸➕      ] [🥁➕      ] [🎵✅Иван] [🎹➕      ]
-    [🕗 20:30] [🎸➕      ] [🥁✅Анна] [🎵➕      ] [🎹➕      ]
-    ...
+    [20:00]  [Гитара     ] [Барабаны   ] [Бас        ] [Другое     ]
+             [–20:30     ] [➕ свободно ] [✅ Иван    ] [➕ свободно ] [✅ Пётр      ]
 
-Легенда кнопок: ➕ свободно · ✅ имя занято · ❌ ваш слот (отмена).
-Кнопка ≤ ~16 символов — умещается даже на узких экранах.
+Каждая кнопка-ячейка — ДВЕ СТРОКИ: сверху слово (инструмент), снизу статус:
+«➕ свободно», «✅ <ник>» (занято кем-то), «❌ <вы>» (ваш слот — отмена нажатием).
 
 Слоты, у которых сет уже начался/прошёл, в таблицу НЕ попадают:
 записаться/отменить их нельзя, показывать бессмысленно.
@@ -23,34 +22,26 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app.db.models import Jam, Slot
-from app.services.jam_time import INSTRUMENTS, fmt_date, fmt_time
+from app.services.jam_time import fmt_date, fmt_time, short_instrument
 from app.utils.now import now_msk
 
-MAX_NAME_LEN = 5  # «✅Иван…» — имя в кнопке
-
-
-def _inst_short(instrument: str) -> str:
-    """Короткая метка инструмента (один эмодзи)."""
-    if "Клавиши" in instrument or "Вокал" in instrument or "Саксофон" in instrument:
-        return "🎹"
-    if "Барабаны" in instrument:
-        return "🥁"
-    if "Бас" in instrument:
-        return "🎵"
-    return "🎸"
+MAX_NAME_LEN = 12  # ник в кнопке умещается без обрезки до 3 символов
 
 
 def _cell(s: Slot | None, user_id: int | None) -> tuple[str, str]:
-    """(текст кнопки, callback_data) для одной ячейки сетa."""
+    """(текст кнопки, callback_data) для одной ячейки.
+
+    Текст — две строки: инструмент сверху, статус снизу.
+    """
     if s is None:
-        return ("▫️", "noop")
-    icon = _inst_short(s.instrument)
+        return ("▫️\n—", "noop")
+    name = short_instrument(s.instrument) or "Слот"
     if s.user_id is None:
-        return (f"{icon}➕", f"book:{s.id}")
-    name = (s.user_name or "")[:MAX_NAME_LEN]
+        return (f"{name}\n➕ свободно", f"book:{s.id}")
+    who = (s.user_name or "")[:MAX_NAME_LEN]
     if user_id is not None and s.user_id == user_id:
-        return (f"{icon}❌{name}", f"cancel:{s.id}")
-    return (f"{icon}✅{name}", f"taken:{s.id}")
+        return (f"{name}\n❌ {who}", f"cancel:{s.id}")
+    return (f"{name}\n✅ {who}", f"taken:{s.id}")
 
 
 def upcoming_sets(jam: Jam, now: datetime | None = None) -> list[tuple[datetime, dict[str, Slot]]]:
@@ -67,32 +58,50 @@ def upcoming_sets(jam: Jam, now: datetime | None = None) -> list[tuple[datetime,
     return sorted(groups.items(), key=lambda kv: kv[0])
 
 
+def _columns(jam: Jam) -> list[str]:
+    """Порядок колонок-инструментов: по первому появлению в слотах джема."""
+    cols: list[str] = []
+    for s in sorted(jam.slots, key=lambda x: (x.starts_at, x.id)):
+        if s.instrument not in cols:
+            cols.append(s.instrument)
+    return cols
+
+
 def build_table_keyboard(
     jam: Jam, user_id: int | None = None, now: datetime | None = None
 ) -> InlineKeyboardMarkup:
     """Один ряд = один таймслот; колонки: время, гитара, барабаны, бас, другое."""
     builder = InlineKeyboardBuilder()
     for starts_at, by_inst in upcoming_sets(jam, now):
-        row = [InlineKeyboardButton(text=f"🕗 {fmt_time(starts_at)}", callback_data="noop")]
-        for inst in INSTRUMENTS:
+        time_btn = InlineKeyboardButton(
+            text=f"🕗 {fmt_time(starts_at)}\n–{fmt_time(_slot_end(by_inst, starts_at))}",
+            callback_data="noop",
+        )
+        row = [time_btn]
+        for inst in _columns(jam):
             text, cb = _cell(by_inst.get(inst), user_id)
             row.append(InlineKeyboardButton(text=text, callback_data=cb))
         builder.row(*row)
     return builder.as_markup()
 
 
+def _slot_end(by_inst: dict[str, Slot], starts_at: datetime) -> datetime:
+    """Конец сета берём из любого слота ряда (все одинаковые по длительности)."""
+    any_slot = next(iter(by_inst.values()), None)
+    return any_slot.ends_at if any_slot is not None else starts_at
+
+
 def build_table_text(jam: Jam, now: datetime | None = None) -> str:
     rows = upcoming_sets(jam, now)
-    total_sets = len({s.starts_at for s in jam.slots})
     booked = sum(1 for s in jam.slots if s.user_id is not None)
-    left = len(rows)
+    sets_line = " ".join(fmt_time(t) for t, _ in rows)
     return (
         f"🎶 <b>Джем {fmt_date(jam.starts_at)}, пятница</b>\n"
         f"⏰ {fmt_time(jam.starts_at)}–{fmt_time(jam.ends_at)} МСК · сеты по 30 мин\n"
         f"✋ Одна запись на человека · занято {booked}/{len(jam.slots)}\n"
-        f"🕓 Осталось сетов в таблице: {left}\n\n"
-        "<i>🎸 гитара · 🥁 барабаны · 🎵 бас · 🎹 клавиши/вокал/сакс\n"
-        "➕ свободно · ✅ имя занято · ❌ отменить свой слот</i>"
+        f"🕓 Сеты в таблице: {sets_line}\n\n"
+        "<i>Строки — время, столбцы — инструменты.\n"
+        "➕ свободно · ✅ занят · ❌ ваш слот (нажмите, чтобы отменить)</i>"
     )
 
 

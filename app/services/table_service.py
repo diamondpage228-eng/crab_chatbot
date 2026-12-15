@@ -45,7 +45,11 @@ async def publish_or_update_table(
             text=text,
             reply_markup=markup,
         )
-        logger.info(f"Таблица джама {jam.id} обновлена (edit_message_text)")
+        logger.info(
+            f"Таблица джама {jam.id} обновлена (edit_message_text): "
+            f"{len(markup.inline_keyboard)} рядов, занято "
+            f"{sum(1 for s in jam.slots if s.user_id is not None)}/{len(jam.slots)}"
+        )
         return True
     except TelegramRetryAfter as e:
         # Флуд-контроль Telegram (edit ~раз в секунду в одном чате):

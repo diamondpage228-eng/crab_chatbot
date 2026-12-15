@@ -55,7 +55,7 @@ async def cmd_refresh(message: Message) -> None:
             await message.answer("Активный джем не найден. Сначала /gen")
             return
         fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
-        ok = await publish_or_update_table(session, message.bot, fresh or jam)
+        ok = await publish_or_update_table(session, message.bot, fresh or jam, user_id=message.from_user.id if message.from_user else None)
         await message.answer("🔄 Таблица обновлена." if ok else "❌ Не удалось обновить таблицу.")
         break
 

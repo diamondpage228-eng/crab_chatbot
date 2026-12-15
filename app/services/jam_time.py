@@ -47,6 +47,19 @@ def build_slot_times(
     return slots
 
 
+_SHORT_NAMES: dict[str, str] = {
+    "🎸 Гитара": "Гитара",
+    "🥁 Барабаны": "Барабаны",
+    "🎸 Бас": "Бас",
+    "🎹 Клавиши / 🎤 Вокал / 🎷 Саксофон": "Другое",
+}
+
+
+def short_instrument(instrument: str) -> str:
+    """Короткое слово для кнопки (без эмодзи): Гитара/Барабаны/Бас/Другое."""
+    return _SHORT_NAMES.get(instrument, instrument)
+
+
 def fmt_time(dt: datetime) -> str:
     """HH:MM — без всяких конвертаций, dt уже московское."""
     return dt.strftime("%H:%M")

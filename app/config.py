@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     def telegram_ip_list(self) -> list[str]:
         return [x.strip() for x in self.telegram_ips.split(",") if x.strip()]
 
+    # --- Отладка ---
+    # true: при нажатии на слот ВСЕГДА перерисовывать таблицу (edit_message_text),
+    # даже если сервис посчитал, что состояние не изменилось. Лечит случай, когда
+    # бронь в БД есть, а карточка в чате «не обновилась».
+    force_table_refresh_on_book: bool = True
+
     # --- База данных ---
     # Локально: sqlite+aiosqlite:///./data/jam.db
     # Прод:     postgresql+asyncpg://user:pass@host:5432/jams
