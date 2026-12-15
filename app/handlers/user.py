@@ -139,3 +139,35 @@ async def cb_cancel(cb: CallbackQuery) -> None:
                 await publish_or_update_table(session, cb.bot, fresh, user_id=user_id)
         await cb.answer(result.message, show_alert=not result.ok)
         break
+
+
+@router.callback_query(F.data.startswith("free:"))
+async def cb_free_from_table(cb: CallbackQuery) -> None:
+    """Кнопка 🧹 в таблице (видна всем): освобождает слот.
+
+    Для не-админов безопасно: они могут снять ТОЛЬКО свою запись —
+    проверка user_id внутри cancel_slot. Админ может снять любую.
+    Это чинит ситуацию «админ записался, а отменить/увидеть ник не может».
+    """
+    from app.db.engine import session_scope
+    from app.services.booking import admin_release_slot
+
+    slot_id = int(cb.data.split(":", 1)[1])
+    user_id = cb.from_user.id if cb.from_user else 0
+    is_admin = get_settings().is_admin(user_id)
+
+    async for session in session_scope():
+        jam = await repo.get_active_jam(session)
+        if jam is None:
+            await cb.answer("Активный джем не найден.", show_alert=True)
+            return
+        if is_admin:
+            result = await admin_release_slot(session, slot_id)
+        else:
+            result = await cancel_slot(session, jam, slot_id, user_id)
+        fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+        ok = await publish_or_update_table(session, cb.bot, fresh or jam, user_id=user_id)
+        if not ok:
+            logger.warning(f"Таблица после free slot={slot_id} не обновлена")
+        await cb.answer(result.message, show_alert=not result.ok)
+        break

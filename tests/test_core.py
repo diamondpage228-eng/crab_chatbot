@@ -204,8 +204,8 @@ def test_table_text_contains_slots_and_no_tz_conversion():
             texts = [b.text for row in rows for b in row]
             assert any(d.startswith("book:") for d in datas)
             # один ряд = один таймслот: первая кнопка ряда — время сета (две строки)
-            assert rows[0][0].text.startswith("🕗 20:00")
-            assert rows[1][0].text.startswith("🕗 20:30")
+            assert rows[0][0].text == "20:00"
+            assert rows[1][0].text == "20:30"
             assert len(rows) == 4  # 4 сета по 30 минут
             # в ряду: время + 4 колонки-инструмента словами
             assert len(rows[0]) == 5
@@ -215,7 +215,7 @@ def test_table_text_contains_slots_and_no_tz_conversion():
             assert any(t.split("\n")[0] == "Бас" for t in cell_texts)
             assert any(t.split("\n")[0] == "Другое" for t in cell_texts)
             # нижняя строка свободной ячейки — статус
-            assert all("➕" in t or "▫️" in t for t in cell_texts)
+            assert all("\n+" in t or "\n·" in t for t in cell_texts)
 
     run(inner)
 

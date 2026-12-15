@@ -31,17 +31,20 @@ MAX_NAME_LEN = 12  # ник в кнопке умещается без обрез
 def _cell(s: Slot | None, user_id: int | None) -> tuple[str, str]:
     """(текст кнопки, callback_data) для одной ячейки.
 
-    Текст — две строки: инструмент сверху, статус снизу.
+    Текст — ДВЕ СТРОКИ: сверху слово-инструмент, снизу статус:
+    «+» (свободно) или ник (занято). Никаких эмодзи-иконок в кнопках —
+    только слова, чтобы текст читался крупно и не мельчил.
     """
     if s is None:
-        return ("▫️\n—", "noop")
+        return ("—\n·", "noop")
     name = short_instrument(s.instrument) or "Слот"
     if s.user_id is None:
-        return (f"{name}\n➕ свободно", f"book:{s.id}")
-    who = (s.user_name or "")[:MAX_NAME_LEN]
+        return (f"{name}\n+", f"book:{s.id}")
+    who = (s.user_name or "??").replace("\n", " ")[:MAX_NAME_LEN]
     if user_id is not None and s.user_id == user_id:
-        return (f"{name}\n❌ {who}", f"cancel:{s.id}")
-    return (f"{name}\n✅ {who}", f"taken:{s.id}")
+        # своя запись: нижняя строка с подсказкой «отмена»
+        return (f"{name}\n{who} ×", f"cancel:{s.id}")
+    return (f"{name}\n{who}", f"taken:{s.id}")
 
 
 def upcoming_sets(jam: Jam, now: datetime | None = None) -> list[tuple[datetime, dict[str, Slot]]]:
@@ -73,14 +76,27 @@ def build_table_keyboard(
     """Один ряд = один таймслот; колонки: время, гитара, барабаны, бас, другое."""
     builder = InlineKeyboardBuilder()
     for starts_at, by_inst in upcoming_sets(jam, now):
+        # Кнопка времени — ОДНА строка "20:00", чтобы не мельчила.
         time_btn = InlineKeyboardButton(
-            text=f"🕗 {fmt_time(starts_at)}\n–{fmt_time(_slot_end(by_inst, starts_at))}",
-            callback_data="noop",
+            text=fmt_time(starts_at), callback_data="noop"
         )
         row = [time_btn]
         for inst in _columns(jam):
             text, cb = _cell(by_inst.get(inst), user_id)
             row.append(InlineKeyboardButton(text=text, callback_data=cb))
+
+        # Админ видит свою запись в ЧАТЕ (user_id=None): добавляем в ряд
+        # кнопку 🧹 на каждый занятый слот — иначе админ физически не может
+        # отменить/освободить слот и «слоты не занимаются» с его точки зрения.
+        if user_id is None:
+            for s in by_inst.values():
+                if s.user_id is not None:
+                    row.append(
+                        InlineKeyboardButton(
+                            text=f"🧹 {short_instrument(s.instrument)}",
+                            callback_data=f"free:{s.id}",
+                        )
+                    )
         builder.row(*row)
     return builder.as_markup()
 
