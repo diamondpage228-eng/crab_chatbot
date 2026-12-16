@@ -43,10 +43,28 @@ async def get_jam_with_fresh_slots(session: AsyncSession, jam_id: int) -> Jam | 
 
     try_book_slot/release_slot выполняют UPDATE напрямую, минуя объекты ORM;
     с expire_on_commit=False они остались бы устаревшими в identity map.
-    session.refresh() принудительно перечитывает строки — без lazy IO и
-    MissingGreenlet.
+
+    ВАЖНО: здесь НЕЛЬЗЯ делать session.rollback()/commit() — вызывающий код
+    (хендлеры book/cancel) ещё не зафиксировал бронь, и rollback уничтожил бы
+    её целиком (именно так выглядел баг «пишет успешно, но в БД ничего»).
+    Принудительный перечит строк делаем через populate_existing(): SELECT идёт
+    в той же незавершённой транзакции, видит собственные UPDATE и обновляет
+    объекты в identity map — без lazy IO и MissingGreenlet.
     """
-    await session.rollback()  # завершаем текущую транзакцию, перечитаем свежую
+    await session.flush()  # гарантируем, что все pending-изменения в транзакции
+    res = await session.execute(
+        select(Jam)
+        .where(Jam.id == jam_id)
+        .options(selectinload(Jam.slots))
+        .execution_options(populate_existing=True)
+    )
+    jam = res.unique().scalar_one_or_none()
+    return jam
+
+
+async def _get_jam_with_fresh_slots_legacy(session: AsyncSession, jam_id: int) -> Jam | None:
+    """(не используется) Старая версия с rollback — опасна до коммита брони."""
+    await session.rollback()
     jam = await get_jam_by_id(session, jam_id)
     if jam is not None:
         await session.refresh(jam)

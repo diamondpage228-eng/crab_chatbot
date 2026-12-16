@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.db import repository as repo
 from app.services.booking import admin_release_slot
 from app.services.jam_service import describe_next_friday, generate_friday_jam
+from app.services.repair import dedupe_user_bookings
 from app.services.table import build_table_keyboard, build_table_text
 from app.services.table_service import publish_or_update_table
 
@@ -54,9 +55,13 @@ async def cmd_refresh(message: Message) -> None:
         if jam is None:
             await message.answer("Активный джем не найден. Сначала /gen")
             return
+        # Само-восстановление данных: если из-за старых багов у кого-то
+        # несколько слотов в одном джеме — оставляем один, остальные освобождаем.
+        removed = await dedupe_user_bookings(session, jam.id)
         fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
         ok = await publish_or_update_table(session, message.bot, fresh or jam, user_id=message.from_user.id if message.from_user else None)
-        await message.answer("🔄 Таблица обновлена." if ok else "❌ Не удалось обновить таблицу.")
+        note = f" Починил {removed} лишних броней." if removed else ""
+        await message.answer(("🔄 Таблица обновлена." + note) if ok else ("❌ Не удалось обновить таблицу (смотри логи)."))
         break
 
 
