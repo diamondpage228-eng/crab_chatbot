@@ -16,7 +16,7 @@ from sqlalchemy import text
 
 _CLEAN_DUPES_SQL = """
 UPDATE slots
-SET user_id = NULL, user_name = NULL, booked_at = NULL
+SET user_id = NULL, user_name = NULL, user_username = NULL, booked_at = NULL
 WHERE user_id IS NOT NULL AND id NOT IN (
     SELECT min_id FROM (
         SELECT MIN(id) AS min_id FROM slots
@@ -41,4 +41,13 @@ async def ensure_schema_upgrades(engine) -> None:
                 "ON slots (jam_id, user_id)"
             )
         )
+        # Живые БД, созданные до появления колонки user_username:
+        # sqlite умеет ADD COLUMN без перестройки таблицы. Идемпотентно.
+        cols = await conn.execute(text("PRAGMA table_info(slots)"))
+        existing = {row[1] for row in cols.fetchall()}
+        if "user_username" not in existing:
+            await conn.execute(
+                text("ALTER TABLE slots ADD COLUMN user_username VARCHAR(64)")
+            )
+            logger.info("Миграция: добавлена колонка slots.user_username")
         logger.info("Миграция схемы проверена (uq_slots_jam_user)")

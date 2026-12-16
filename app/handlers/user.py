@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from loguru import logger
 
 from app.config import get_settings
@@ -76,7 +78,102 @@ async def cb_noop(cb: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("taken:"))
 async def cb_taken(cb: CallbackQuery) -> None:
-    await cb.answer("Этот слот уже занят 😅", show_alert=True)
+    """Клик по чужому занятому слоту: окошко с инфо и ССЫЛКОЙ на занявшего.
+
+    В alert-окне Telegram ссылки некликабельны, поэтому:
+    1) alert с краткой инфой (время, инструмент, ник) — сразу;
+    2) временная карточка вместо сообщения с таблицей:
+       имя занявшего — кликабельная ссылка на профиль + кнопка «Написать».
+       Через несколько секунд таблица возвращается на место.
+    """
+    from aiogram.exceptions import TelegramAPIError
+
+    from app.db.engine import session_scope
+    from app.services.table import taken_slot_alert_text, taken_slot_card_text
+
+    slot_id = int(cb.data.split(":", 1)[1])
+    async with session_scope() as session:
+        jam = await repo.get_active_jam(session)
+        slot = await repo.get_slot(session, slot_id)
+        if slot is None or slot.user_id is None:
+            await cb.answer("Этот слот уже свободен — успевайте! 😉", show_alert=True)
+            return
+
+        await cb.answer(taken_slot_alert_text(slot), show_alert=True)
+
+        # Если это слот активного джема и таблица ещё висит — временно
+        # показываем вместо неё карточку со ссылкой на занявшего.
+        if jam is None or slot.jam_id != jam.id or jam.message_id is None:
+            return
+        if cb.message is None or cb.message.message_id != jam.message_id:
+            return  # таблица уже обновлена/заменена — не трогаем
+
+        fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+        if fresh is None:
+            return
+        try:
+            await cb.bot.edit_message_text(
+                chat_id=fresh.chat_id,
+                message_id=fresh.message_id,
+                text=taken_slot_card_text(slot),
+                reply_markup=build_taken_markup(slot),
+            )
+        except TelegramAPIError as e:
+            logger.warning(f"Карточка занятого слота не показана: {e}")
+            return
+
+        # Вернуть таблицу через 8 секунд. Если за это время сообщение уже
+        # было обновлено другой бронь/отменой — не трогаем (не перебиваем).
+        asyncio.create_task(
+            _restore_table_later(cb.bot, fresh.chat_id, fresh.message_id)
+        )
+
+
+async def _restore_table_later(bot, chat_id: int, message_id: int, delay: int = 8) -> None:
+    """Вернуть таблицу на место после карточки занятого слота."""
+    from app.db.engine import session_scope
+
+    try:
+        await asyncio.sleep(delay)
+        async with session_scope() as session:
+            jam = await repo.get_active_jam(session)
+            if jam is None or jam.message_id != message_id:
+                return  # таблицу уже обновили/заменили — всё хорошо
+            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+            if fresh is not None:
+                await publish_or_update_table(session, bot, fresh)
+    except Exception as e:  # best-effort
+        logger.warning(f"Таблица не восстановлена после карточки: {e}")
+
+
+def build_taken_markup(slot) -> InlineKeyboardMarkup:
+    """Кнопки карточки занятого слота: ссылка на личку + назад к таблице."""
+    buttons = []
+    if slot.user_username:
+        uname = slot.user_username.lstrip("@")
+        buttons.append(
+            InlineKeyboardButton(text=f"💬 Написать @{uname}", url=f"https://t.me/{uname}")
+        )
+    else:
+        buttons.append(
+            InlineKeyboardButton(text="ℹ️ Ника нет — напишите в чат", callback_data="noop")
+        )
+    buttons.append(InlineKeyboardButton(text="⬅️ К таблице", callback_data="back"))
+    return InlineKeyboardMarkup(inline_keyboard=[buttons])
+
+
+@router.callback_query(F.data == "back")
+async def cb_back(cb: CallbackQuery) -> None:
+    """Вернуть таблицу из карточки занятого слота (досрочно)."""
+    from app.db.engine import session_scope
+
+    async with session_scope() as session:
+        jam = await repo.get_active_jam(session)
+        if jam is not None and jam.message_id is not None:
+            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+            if fresh is not None:
+                await publish_or_update_table(session, cb.bot, fresh)
+    await cb.answer()
 
 
 @router.callback_query(F.data.startswith("book:"))
@@ -88,6 +185,8 @@ async def cb_book(cb: CallbackQuery) -> None:
     slot_id = int(cb.data.split(":", 1)[1])
     user_id = cb.from_user.id if cb.from_user else 0
     user_name = _display_name(cb)
+    # @ник занявшего — для ссылки «написать» в окне по чужому слоту
+    user_username = cb.from_user.username if cb.from_user else None
 
     async with session_scope() as session:
         jam = await repo.get_active_jam(session)
@@ -95,7 +194,9 @@ async def cb_book(cb: CallbackQuery) -> None:
             await cb.answer("Набор на джем сейчас закрыт.", show_alert=True)
             return
         try:
-            result = await book_slot(session, jam, slot_id, user_id, user_name)
+            result = await book_slot(
+                session, jam, slot_id, user_id, user_name, user_username=user_username
+            )
         except IntegrityError:
             # Гонка/дубль: уникальный индекс uq_slots_jam_user не дал второй записи
             await session.rollback()

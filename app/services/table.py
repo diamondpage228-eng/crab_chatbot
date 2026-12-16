@@ -25,6 +25,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app.db.models import Jam, Slot
 from app.services.jam_time import fmt_date, fmt_time, short_instrument
+from app.utils.text import escape_html
 from app.utils.now import now_msk
 
 MAX_NAME_LEN = 6  # ник в кнопке: "✅" + 6 символов умещается в колонку
@@ -67,6 +68,52 @@ def _columns(jam: Jam) -> list[str]:
         if s.instrument not in cols:
             cols.append(s.instrument)
     return cols
+
+
+def _plain_name(s: Slot) -> str:
+    who = (s.user_name or "неизвестный").replace("\n", " ").strip()
+    return who or "неизвестный"
+
+
+def taken_slot_alert_text(s: Slot, now: datetime | None = None) -> str:
+    """Краткая инфа для alert-окна при клике на чужой занятый слот.
+
+    Ссылки в alert некликабельны — саму ссылку бот показывает карточкой
+    под таблицей (см. taken_slot_card_text).
+    """
+    who = _plain_name(s)
+    uname = f" (@{s.user_username.lstrip('@')})" if s.user_username else ""
+    lines = [
+        f"🎸 Слот занят: {who}{uname}",
+        f"🕗 {fmt_time(s.starts_at)}–{fmt_time(s.ends_at)} МСК · {s.instrument}",
+    ]
+    current = now if now is not None else now_msk()
+    remaining = (s.starts_at - current).total_seconds()
+    if remaining > 0:
+        hours, minutes = int(remaining // 3600), int((remaining % 3600) // 60)
+        parts = ([f"{hours} ч"] if hours else []) + [f"{minutes} мин"]
+        lines.append(f"⏳ До начала: {' '.join(parts)}")
+    if s.user_username:
+        lines.append("👇 Ссылка на человека — под таблицей")
+    return "\n".join(lines)
+
+
+def taken_slot_card_text(s: Slot) -> str:
+    """HTML карточки со ССЫЛКОЙ на занявшего (показывается вместо таблицы)."""
+    who = _plain_name(s)
+    lines = [
+        "🎸 <b>Этот слот занят</b>",
+        f"🕗 {fmt_time(s.starts_at)}–{fmt_time(s.ends_at)} МСК · {s.instrument}",
+        "",
+    ]
+    if s.user_username:
+        uname = s.user_username.lstrip("@")
+        lines.append(f'👤 Занял: <a href="https://t.me/{uname}">@{escape_html(uname)}</a> ({escape_html(who)})')
+        lines.append("Нажмите на имя или кнопку ниже, чтобы перейти в личку 💬")
+    else:
+        lines.append(f"👤 Занял: {escape_html(who)}")
+        lines.append("Публичный @ник не задан — напишите человеку в чат.")
+    return "\n".join(lines)
 
 
 def build_table_keyboard(

@@ -127,6 +127,7 @@ async def try_book_slot(
     user_id: int,
     user_name: str,
     booked_at: datetime,
+    user_username: str | None = None,
 ) -> bool:
     """Атомарное бронирование ОДНИМ SQL-запросом.
 
@@ -151,7 +152,12 @@ async def try_book_slot(
             Slot.user_id.is_(None),
             ~already,
         )
-        .values(user_id=user_id, user_name=user_name, booked_at=booked_at)
+        .values(
+            user_id=user_id,
+            user_name=user_name,
+            user_username=user_username,
+            booked_at=booked_at,
+        )
     )
     return res.rowcount == 1
 
@@ -160,7 +166,7 @@ async def release_slot(session: AsyncSession, slot_id: int) -> bool:
     res = await session.execute(
         update(Slot)
         .where(Slot.id == slot_id)
-        .values(user_id=None, user_name=None, booked_at=None)
+        .values(user_id=None, user_name=None, user_username=None, booked_at=None)
     )
     return res.rowcount == 1
 
@@ -169,7 +175,7 @@ async def release_user_slots(session: AsyncSession, jam_id: int, user_id: int) -
     res = await session.execute(
         update(Slot)
         .where(Slot.jam_id == jam_id, Slot.user_id == user_id)
-        .values(user_id=None, user_name=None, booked_at=None)
+        .values(user_id=None, user_name=None, user_username=None, booked_at=None)
     )
     return res.rowcount
 

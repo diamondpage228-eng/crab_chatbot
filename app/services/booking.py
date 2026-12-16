@@ -34,6 +34,7 @@ async def book_slot(
     slot_id: int,
     user_id: int,
     user_name: str,
+    user_username: str | None = None,
 ) -> BookingResult:
     slot = await repo.get_slot(session, slot_id)
     if slot is None or slot.jam_id != jam.id:
@@ -64,6 +65,7 @@ async def book_slot(
         user_id=user_id,
         user_name=user_name,
         booked_at=now,
+        user_username=user_username,
     )
     if not booked:
         # Либо слот успели занять, либо у пользователя уже есть запись

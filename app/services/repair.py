@@ -39,7 +39,7 @@ async def dedupe_user_bookings(session: AsyncSession, jam_id: int) -> int:
     await session.execute(
         update(Slot)
         .where(Slot.id.in_(drop_ids))
-        .values(user_id=None, user_name=None, booked_at=None)
+        .values(user_id=None, user_name=None, user_username=None, booked_at=None)
     )
     await session.flush()
     logger.warning(

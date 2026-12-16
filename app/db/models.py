@@ -56,6 +56,9 @@ class Slot(Base):
 
     user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     user_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    # Telegram-username (@ник) — нужен, чтобы в окне по чужому слоту
+    # показать прямую ссылку на человека (t.me/<username>).
+    user_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     booked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     jam: Mapped["Jam"] = relationship(back_populates="slots")
