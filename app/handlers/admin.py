@@ -1,4 +1,4 @@
-"""Админ-хендлеры: генерация слотов, освобождение, принудительное обновление."""
+"""Админ-хендлеры: /help (список команд), генерация слотов, освобождение, обновление."""
 
 from __future__ import annotations
 
@@ -16,11 +16,32 @@ from app.services.table_service import publish_or_update_table
 
 router = Router(name="admin")
 
+ADMIN_HELP_TEXT = (
+    "🛠 <b>Админ-команды</b>\n\n"
+    "/gen — создать джем на ближайшую пятницу и опубликовать таблицу в чат\n"
+    "/refresh — принудительно обновить таблицу (+починка задублированных броней)\n"
+    "/slots — список занятых слотов с id (кто, когда, инструмент)\n"
+    "/release &lt;slot_id&gt; — освободить конкретный слот\n"
+    "🧹 Кнопка «освободить» у занятого слота в таблице (админ-вид) — то же самое, без id\n\n"
+    "ℹ️ Автогенерация таблицы по расписанию отключена — только вручную через /gen.\n"
+    "Напоминания за 2 часа до сета шлются автоматически."
+)
+
 
 def _is_admin(event) -> bool:
     settings = get_settings()
     user = event.from_user
     return user is not None and settings.is_admin(user.id)
+
+
+@router.message(Command("commands"))
+@router.message(Command("adminhelp"))
+async def cmd_admin_help(message: Message) -> None:
+    """Список админ-команд (отдельно от пользовательского /help)."""
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ только для админов.")
+        return
+    await message.answer(ADMIN_HELP_TEXT)
 
 
 @router.message(Command("gen"))

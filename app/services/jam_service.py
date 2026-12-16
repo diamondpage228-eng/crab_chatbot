@@ -60,28 +60,14 @@ async def set_message_and_commit(session: AsyncSession, bot: Bot, jam: Jam) -> N
 def schedule_jobs(scheduler, bot: Bot) -> None:
     """Регулярные задачи планировщика (timezone уже Europe/Moscow):
 
-    - каждую среду 12:00 МСК — автогенерация слотов на пятницу;
     - каждые 5 минут — проверка напоминаний (за N часов до сета).
+
+    Автогенерация таблицы убрана: джем создаёт только админ командой /gen.
     """
-    from apscheduler.triggers.cron import CronTrigger
     from apscheduler.triggers.interval import IntervalTrigger
 
     from app.services.reminders import check_and_send_reminders
 
-    async def auto_generate() -> None:
-        from app.db.engine import session_scope
-
-        logger.info("cron: автогенерация джема на пятницу")
-        async with session_scope() as session:
-            await generate_friday_jam(session, bot)
-
-    scheduler.add_job(
-        auto_generate,
-        CronTrigger(day_of_week="wed", hour=12, minute=0),
-        id="auto_generate_jam",
-        replace_existing=True,
-        misfire_grace_time=6 * 3600,
-    )
     scheduler.add_job(
         lambda: _run_with_session(check_and_send_reminders, bot),
         IntervalTrigger(minutes=5),
