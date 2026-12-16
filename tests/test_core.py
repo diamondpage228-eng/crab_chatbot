@@ -201,21 +201,19 @@ def test_table_text_contains_slots_and_no_tz_conversion():
             kb = build_table_keyboard(jam, user_id=None, now=fake_now)
             rows = kb.inline_keyboard
             datas = [b.callback_data for row in rows for b in row]
-            texts = [b.text for row in rows for b in row]
             assert any(d.startswith("book:") for d in datas)
-            # один ряд = один таймслот: первая кнопка ряда — время сета (две строки)
-            assert rows[0][0].text == "20:00"
-            assert rows[1][0].text == "20:30"
-            assert len(rows) == 4  # 4 сета по 30 минут
-            # в ряду: время + 4 колонки-инструмента словами
-            assert len(rows[0]) == 5
-            cell_texts = [b.text for b in rows[0][1:]]
-            assert any(t.split("\n")[0] == "Гитара" for t in cell_texts)
-            assert any(t.split("\n")[0] == "Барабаны" for t in cell_texts)
-            assert any(t.split("\n")[0] == "Бас" for t in cell_texts)
-            assert any(t.split("\n")[0] == "Другое" for t in cell_texts)
-            # нижняя строка свободной ячейки — статус
-            assert all("\n+" in t or "\n·" in t for t in cell_texts)
+            # ряд 0 — шапка: названия инструментов как заголовки колонок
+            header = [b.text for b in rows[0]]
+            assert header == ["🕗 Время", "Гитара", "Барабаны", "Бас", "Другое"]
+            # один ряд = один таймслот: первая кнопка ряда — время сета
+            assert rows[1][0].text == "20:00"
+            assert rows[2][0].text == "20:30"
+            assert len(rows) == 5  # шапка + 4 сета по 30 минут
+            # в ряду ячеек НЕТ названий инструментов — только статус «+»
+            for row in rows[1:]:
+                cell_texts = [b.text for b in row[1:]]
+                assert all(t in ("+", "—") for t in cell_texts), cell_texts
+                assert len(row) == 5  # время + 4 колонки
 
     run(inner)
 
@@ -253,7 +251,7 @@ def test_past_sets_hidden_from_table():
             datas = [b.callback_data for row in kb.inline_keyboard for b in row]
             assert f"book:{fut_id}" in datas
             assert f"book:{past_id}" not in datas
-            assert len(kb.inline_keyboard) == 1  # только будущий сет
+            assert len(kb.inline_keyboard) == 2  # шапка + только будущий сет
 
     run(inner)
 

@@ -2,16 +2,18 @@
 
 Время в тексте — как лежит в БД (naive МСК), без конвертаций.
 
-Структура клавиатуры — ОДИН РЯД НА ТАЙМСЛОТ, колонки = инструменты:
+Клавиатура — сетка «одна строка = один таймслот»:
 
-    [20:00]  [Гитара     ] [Барабаны   ] [Бас        ] [Другое     ]
-             [–20:30     ] [➕ свободно ] [✅ Иван    ] [➕ свободно ] [✅ Пётр      ]
+    заголовок:  [🕗 Время] [Гитара] [Бас] [Барабаны] [Другое]   ← шапка колонок (noop)
+    ряд сета :  [20:00]    [  +   ] [ ✅Иван ] [  +  ] [  ×  ]
+    ...
 
-Каждая кнопка-ячейка — ДВЕ СТРОКИ: сверху слово (инструмент), снизу статус:
-«➕ свободно», «✅ <ник>» (занято кем-то), «❌ <вы>» (ваш слот — отмена нажатием).
+В ячейках НАЗВАНИЙ ИНСТРУМЕНТОВ НЕТ — только статус:
+  «+»        — свободно, нажатие бронирует;
+  «✅Ник»    — занят другим (нажатие не бронирует);
+  «× Ник»    — ваша запись, нажатие отменяет.
 
-Слоты, у которых сет уже начался/прошёл, в таблицу НЕ попадают:
-записаться/отменить их нельзя, показывать бессмысленно.
+Слоты, у которых сет уже начался/прошёл, в таблицу НЕ попадают.
 """
 
 from __future__ import annotations
@@ -25,26 +27,23 @@ from app.db.models import Jam, Slot
 from app.services.jam_time import fmt_date, fmt_time, short_instrument
 from app.utils.now import now_msk
 
-MAX_NAME_LEN = 12  # ник в кнопке умещается без обрезки до 3 символов
+MAX_NAME_LEN = 6  # ник в кнопке: "✅" + 6 символов умещается в колонку
 
 
 def _cell(s: Slot | None, user_id: int | None) -> tuple[str, str]:
-    """(текст кнопки, callback_data) для одной ячейки.
+    """(текст кнопки, callback_data) для одной ячейки — ОДНА СТРОКА, без названий.
 
-    Текст — ДВЕ СТРОКИ: сверху слово-инструмент, снизу статус:
-    «+» (свободно) или ник (занято). Никаких эмодзи-иконок в кнопках —
-    только слова, чтобы текст читался крупно и не мельчил.
+    Название инструмента — в шапке таблицы (строкой выше), поэтому здесь
+    только статус: «+», «✅Ник» или «× Ник» (своя запись — отмена).
     """
     if s is None:
-        return ("—\n·", "noop")
-    name = short_instrument(s.instrument) or "Слот"
+        return ("—", "noop")
     if s.user_id is None:
-        return (f"{name}\n+", f"book:{s.id}")
-    who = (s.user_name or "??").replace("\n", " ")[:MAX_NAME_LEN]
+        return ("+", f"book:{s.id}")
+    who = (s.user_name or "?").replace("\n", " ").strip()[:MAX_NAME_LEN]
     if user_id is not None and s.user_id == user_id:
-        # своя запись: нижняя строка с подсказкой «отмена»
-        return (f"{name}\n{who} ×", f"cancel:{s.id}")
-    return (f"{name}\n{who}", f"taken:{s.id}")
+        return (f"× {who}", f"cancel:{s.id}")
+    return (f"✅{who}", f"taken:{s.id}")
 
 
 def upcoming_sets(jam: Jam, now: datetime | None = None) -> list[tuple[datetime, dict[str, Slot]]]:
@@ -73,38 +72,41 @@ def _columns(jam: Jam) -> list[str]:
 def build_table_keyboard(
     jam: Jam, user_id: int | None = None, now: datetime | None = None
 ) -> InlineKeyboardMarkup:
-    """Один ряд = один таймслот; колонки: время, гитара, барабаны, бас, другое."""
+    """Шапка с названиями инструментов + по одному ряду на таймслот."""
     builder = InlineKeyboardBuilder()
+    cols = _columns(jam)
+
+    # ── Шапка таблицы: названия инструментов как заголовки колонок ──
+    header = [InlineKeyboardButton(text="🕗 Время", callback_data="noop")]
+    header += [
+        InlineKeyboardButton(text=short_instrument(c), callback_data="noop") for c in cols
+    ]
+    builder.row(*header)
+
+    # ── Ряды: время + статус ячеек (+ / ✅ник / ×ник) ──
     for starts_at, by_inst in upcoming_sets(jam, now):
-        # Кнопка времени — ОДНА строка "20:00", чтобы не мельчила.
-        time_btn = InlineKeyboardButton(
-            text=fmt_time(starts_at), callback_data="noop"
-        )
-        row = [time_btn]
-        for inst in _columns(jam):
+        row = [InlineKeyboardButton(text=fmt_time(starts_at), callback_data="noop")]
+        for inst in cols:
             text, cb = _cell(by_inst.get(inst), user_id)
             row.append(InlineKeyboardButton(text=text, callback_data=cb))
-
-        # Админ видит свою запись в ЧАТЕ (user_id=None): добавляем в ряд
-        # кнопку 🧹 на каждый занятый слот — иначе админ физически не может
-        # отменить/освободить слот и «слоты не занимаются» с его точки зрения.
-        if user_id is None:
-            for s in by_inst.values():
-                if s.user_id is not None:
-                    row.append(
-                        InlineKeyboardButton(
-                            text=f"🧹 {short_instrument(s.instrument)}",
-                            callback_data=f"free:{s.id}",
-                        )
-                    )
         builder.row(*row)
+
+    # Админская таблица (user_id=None): под сеткой — кнопки освобождения
+    # занятых слотов, чтобы админ мог снять ЛЮБУЮ запись прямо из чата.
+    if user_id is None:
+        free_btns = [
+            InlineKeyboardButton(
+                text=f"🧹 {fmt_time(s.starts_at)} {short_instrument(s.instrument)}",
+                callback_data=f"free:{s.id}",
+            )
+            for _, by_inst in upcoming_sets(jam, now)
+            for s in by_inst.values()
+            if s.user_id is not None
+        ]
+        for i in range(0, len(free_btns), 2):
+            builder.row(*free_btns[i : i + 2])
+
     return builder.as_markup()
-
-
-def _slot_end(by_inst: dict[str, Slot], starts_at: datetime) -> datetime:
-    """Конец сета берём из любого слота ряда (все одинаковые по длительности)."""
-    any_slot = next(iter(by_inst.values()), None)
-    return any_slot.ends_at if any_slot is not None else starts_at
 
 
 def build_table_text(jam: Jam, now: datetime | None = None) -> str:
@@ -116,8 +118,8 @@ def build_table_text(jam: Jam, now: datetime | None = None) -> str:
         f"⏰ {fmt_time(jam.starts_at)}–{fmt_time(jam.ends_at)} МСК · сеты по 30 мин\n"
         f"✋ Одна запись на человека · занято {booked}/{len(jam.slots)}\n"
         f"🕓 Сеты в таблице: {sets_line}\n\n"
-        "<i>Строки — время, столбцы — инструменты.\n"
-        "➕ свободно · ✅ занят · ❌ ваш слот (нажмите, чтобы отменить)</i>"
+        "<i>Строки — время сетов, столбцы — инструменты.\n"
+        "+ свободно · ✅ник занят · ×ник ваш слот (нажмите, чтобы отменить)</i>"
     )
 
 
