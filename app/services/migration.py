@@ -29,6 +29,17 @@ WHERE user_id IS NOT NULL AND id NOT IN (
 
 async def ensure_schema_upgrades(engine) -> None:
     async with engine.begin() as conn:
+        # ВАЖНО: сначала добавляем недостающие колонки, только потом любые
+        # запросы, которые их используют (иначе OperationalError на старых БД).
+        # sqlite умеет ADD COLUMN без перестройки таблицы. Идемпотентно.
+        cols = await conn.execute(text("PRAGMA table_info(slots)"))
+        existing = {row[1] for row in cols.fetchall()}
+        if "user_username" not in existing:
+            await conn.execute(
+                text("ALTER TABLE slots ADD COLUMN user_username VARCHAR(64)")
+            )
+            logger.info("Миграция: добавлена колонка slots.user_username")
+
         res = await conn.execute(text(_CLEAN_DUPES_SQL))
         if res.rowcount:
             logger.warning(
@@ -41,13 +52,4 @@ async def ensure_schema_upgrades(engine) -> None:
                 "ON slots (jam_id, user_id)"
             )
         )
-        # Живые БД, созданные до появления колонки user_username:
-        # sqlite умеет ADD COLUMN без перестройки таблицы. Идемпотентно.
-        cols = await conn.execute(text("PRAGMA table_info(slots)"))
-        existing = {row[1] for row in cols.fetchall()}
-        if "user_username" not in existing:
-            await conn.execute(
-                text("ALTER TABLE slots ADD COLUMN user_username VARCHAR(64)")
-            )
-            logger.info("Миграция: добавлена колонка slots.user_username")
         logger.info("Миграция схемы проверена (uq_slots_jam_user)")
