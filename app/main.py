@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.db.engine import dispose_engine, init_db
 from app.handlers import admin, user
 from app.services.jam_service import schedule_jobs
+from app.services.table_service import republish_table_if_broken
 from app.utils.logging import setup_logging
 from app.utils.telegram_session import build_session
 
@@ -56,6 +57,16 @@ async def main() -> None:
     schedule_jobs(scheduler, bot)
     scheduler.start()
     logger.info("APScheduler запущен (Europe/Moscow)")
+
+    # Само-восстановление: если таблица в чате потерялась/осталась без кнопок —
+    # переопубликуем её при старте бота.
+    try:
+        from app.db.engine import session_scope
+
+        async with session_scope() as session:
+            await republish_table_if_broken(session, bot)
+    except Exception as e:  # не роняем старт бота из-за этого
+        logger.warning(f"Проверка таблицы при старте не удалась: {e}")
 
     try:
         await bot.delete_webhook(drop_pending_updates=True)

@@ -12,7 +12,10 @@ from app.services.booking import admin_release_slot
 from app.services.jam_service import describe_next_friday, generate_friday_jam
 from app.services.repair import dedupe_user_bookings
 from app.services.table import build_table_keyboard, build_table_text
-from app.services.table_service import publish_or_update_table
+from app.services.table_service import (
+    publish_or_update_table,
+    republish_table_if_broken,
+)
 
 router = Router(name="admin")
 
@@ -20,6 +23,7 @@ ADMIN_HELP_TEXT = (
     "🛠 <b>Админ-команды</b>\n\n"
     "/gen — создать джем на ближайшую пятницу и опубликовать таблицу в чат\n"
     "/refresh — принудительно обновить таблицу (+починка задублированных броней)\n"
+    "/sync — заново опубликовать таблицу с кнопками (если в чате видно только текст без кнопок)\n"
     "/slots — список занятых слотов с id (кто, когда, инструмент)\n"
     "/release &lt;slot_id&gt; — освободить конкретный слот\n"
     "🧹 Кнопка «освободить» у занятого слота в таблице (админ-вид) — то же самое, без id\n\n"
@@ -82,6 +86,33 @@ async def cmd_refresh(message: Message) -> None:
         ok = await publish_or_update_table(session, message.bot, fresh or jam, user_id=message.from_user.id if message.from_user else None)
         note = f" Починил {removed} лишних броней." if removed else ""
         await message.answer(("🔄 Таблица обновлена." + note) if ok else ("❌ Не удалось обновить таблицу (смотри логи)."))
+
+
+@router.message(Command("sync"))
+async def cmd_sync(message: Message) -> None:
+    """Принудительно перепубликовать таблицу с кнопками в чат."""
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ только для админов.")
+        return
+    from app.db.engine import session_scope
+
+    async with session_scope() as session:
+        jam = await repo.get_active_jam(session)
+        if jam is None:
+            await message.answer("Активный джем не найден. Сначала /gen")
+            return
+        fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+        ok = await publish_or_update_table(
+            session,
+            message.bot,
+            fresh or jam,
+            user_id=message.from_user.id if message.from_user else None,
+        )
+        await message.answer(
+            "🔄 Таблица опубликована/обновлена."
+            if ok
+            else "❌ Не удалось (смотри логи)."
+        )
 
 
 @router.message(Command("release"))

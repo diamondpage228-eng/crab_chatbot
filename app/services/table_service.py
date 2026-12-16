@@ -80,3 +80,56 @@ async def refresh_active_table(session: AsyncSession, bot: Bot) -> bool:
         logger.warning("Нет активного джема для обновления таблицы")
         return False
     return await publish_or_update_table(session, bot, jam)
+
+
+async def republish_table_if_broken(session: AsyncSession, bot: Bot) -> bool:
+    """Само-восстановление таблицы с кнопками.
+
+    Таблица может «потерять» кнопки, если её переслал/пересохранить бот без прав
+    на редактирование, сообщение удалили в чате, или id сообщения в БД устарел.
+    Проверяем сохранённое сообщение через getChatMessage; если его нет или оно
+    без inline-клавиатуры — публикуем НОВОЕ сообщение и запоминаем его id.
+
+    Возвращает True, если таблица в порядке (или успешно восстановлена).
+    """
+    jam = await repo.get_active_jam(session)
+    if jam is None:
+        return False  # активного джема просто нет — восстанавливать нечего
+
+    needs_repost = jam.message_id is None
+    if not needs_repost:
+        # Пробуем getChatMessage; если метода нет в этой версии aiogram —
+        # считаем проверку непройденной и просто шлём свежее сообщение.
+        getter = getattr(bot, "get_message", None)
+        if getter is None:
+            logger.info("bot.get_message недоступен — переопубликовываем таблицу")
+            needs_repost = True
+        else:
+            try:
+                msg = await getter(chat_id=jam.chat_id, message_id=jam.message_id)
+                needs_repost = msg.reply_markup is None
+            except TelegramAPIError as e:
+                logger.warning(
+                    f"Сообщение таблицы (id={jam.message_id}) недоступно: {e} — републикуем"
+                )
+                needs_repost = True
+
+    if not needs_repost:
+        return True
+
+    text = build_table_text(jam)
+    markup = build_table_keyboard(jam)
+    try:
+        new_msg = await bot.send_message(
+            chat_id=jam.chat_id, text=text, reply_markup=markup
+        )
+    except TelegramAPIError as e:
+        logger.error(f"Не удалось переопубликовать таблицу: {e}")
+        return False
+    await repo.set_jam_message(session, jam.id, new_msg.message_id)
+    await session.commit()
+    logger.info(
+        f"Таблица джама {jam.id} переопубликована (кнопки были потеряны), "
+        f"новый message_id={new_msg.message_id}"
+    )
+    return True
