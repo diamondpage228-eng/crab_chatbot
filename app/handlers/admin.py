@@ -31,7 +31,7 @@ async def cmd_gen(message: Message) -> None:
         return
     from app.db.engine import session_scope
 
-    async for session in session_scope():
+    async with session_scope() as session:
         jam = await generate_friday_jam(session, message.bot)
         if jam is None:
             await message.answer("❌ Не удалось создать джем (см. логи).")
@@ -39,7 +39,6 @@ async def cmd_gen(message: Message) -> None:
         await message.answer(
             f"✅ Джем #{jam.id} создан: {describe_next_friday()}\nТаблица опубликована в чат."
         )
-        break
 
 
 @router.message(Command("refresh"))
@@ -50,7 +49,7 @@ async def cmd_refresh(message: Message) -> None:
         return
     from app.db.engine import session_scope
 
-    async for session in session_scope():
+    async with session_scope() as session:
         jam = await repo.get_active_jam(session)
         if jam is None:
             await message.answer("Активный джем не найден. Сначала /gen")
@@ -62,7 +61,6 @@ async def cmd_refresh(message: Message) -> None:
         ok = await publish_or_update_table(session, message.bot, fresh or jam, user_id=message.from_user.id if message.from_user else None)
         note = f" Починил {removed} лишних броней." if removed else ""
         await message.answer(("🔄 Таблица обновлена." + note) if ok else ("❌ Не удалось обновить таблицу (смотри логи)."))
-        break
 
 
 @router.message(Command("release"))
@@ -77,7 +75,7 @@ async def cmd_release(message: Message, command: CommandObject) -> None:
     slot_id = int(command.args.strip())
     from app.db.engine import session_scope
 
-    async for session in session_scope():
+    async with session_scope() as session:
         result = await admin_release_slot(session, slot_id)
         await message.answer(result.message)
         if result.changed:
@@ -86,7 +84,6 @@ async def cmd_release(message: Message, command: CommandObject) -> None:
                 fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
                 if fresh is not None:
                     await publish_or_update_table(session, message.bot, fresh)
-        break
 
 
 @router.message(Command("slots"))
@@ -97,7 +94,7 @@ async def cmd_slots(message: Message) -> None:
         return
     from app.db.engine import session_scope
 
-    async for session in session_scope():
+    async with session_scope() as session:
         jam = await repo.get_active_jam(session)
         if jam is None:
             await message.answer("Активного джема нет.")
@@ -109,7 +106,6 @@ async def cmd_slots(message: Message) -> None:
         for s in sorted(taken, key=lambda x: x.starts_at):
             lines.append(f"id={s.id} · {s.starts_at:%H:%M} · {s.instrument} · {s.user_name}")
         await message.answer("\n".join(lines))
-        break
 
 
 @router.callback_query(F.data.startswith("free:"))
@@ -121,11 +117,10 @@ async def cb_free(cb: CallbackQuery) -> None:
     slot_id = int(cb.data.split(":", 1)[1])
     from app.db.engine import session_scope
 
-    async for session in session_scope():
+    async with session_scope() as session:
         result = await admin_release_slot(session, slot_id)
         jam = await repo.get_active_jam(session)
         if jam is not None:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             await publish_or_update_table(session, cb.bot, fresh or jam)
         await cb.answer(result.message, show_alert=True)
-        break

@@ -49,6 +49,17 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     return _session_factory
 
 
+# ВНИМАНИЕ: session_scope НЕЛЬЗЯ использовать как `async for` — в Python тело
+# цикла с генератором-контекстным менеджером выполняется ПОВТОРНО на каждой
+# итерации (после yield), поэтому commit/rollback вызывались до выхода из
+# блока и все изменения откатывались. Отсюда баг «пишет успешно, но в БД
+# ничего не появляется». Правильное использование:
+#   async with session_scope() as session: ...
+
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
 async def session_scope() -> AsyncIterator[AsyncSession]:
     """Контекстный менеджер: commit на успех, rollback на исключение."""
     factory = get_session_factory()

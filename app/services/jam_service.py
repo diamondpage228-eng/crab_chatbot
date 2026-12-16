@@ -72,9 +72,8 @@ def schedule_jobs(scheduler, bot: Bot) -> None:
         from app.db.engine import session_scope
 
         logger.info("cron: автогенерация джема на пятницу")
-        async for session in session_scope():
+        async with session_scope() as session:
             await generate_friday_jam(session, bot)
-            break  # session_scope сам коммитит/закрывает по выходе
 
     scheduler.add_job(
         auto_generate,
@@ -95,9 +94,8 @@ def schedule_jobs(scheduler, bot: Bot) -> None:
 async def _run_with_session(fn, bot: Bot) -> None:
     from app.db.engine import session_scope
 
-    async for session in session_scope():
+    async with session_scope() as session:
         await fn(session, bot)
-        break
 
 
 # Хелпер для теста/админ-команды: дата следующего джема человекомочитаемо

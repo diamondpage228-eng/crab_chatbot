@@ -232,7 +232,7 @@ def test_past_sets_hidden_from_table():
     async def make():
         from app.db.engine import session_scope
 
-        async for s in session_scope():
+        async with session_scope() as s:
             n = now_msk()
             jam = await repo.create_jam(s, n + timedelta(hours=2), n + timedelta(hours=5), -100)
             past = await repo.create_slots(
