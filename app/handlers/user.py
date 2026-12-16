@@ -122,14 +122,18 @@ async def cb_taken(cb: CallbackQuery) -> None:
             logger.warning(f"Карточка занятого слота не показана: {e}")
             return
 
-        # Вернуть таблицу через 8 секунд. Если за это время сообщение уже
-        # было обновлено другой бронь/отменой — не трогаем (не перебиваем).
+        # Вернуть таблицу через 8 секунд. Таблицу перерисовываем с НИКОМ
+        # того, кто смотрит (user_id из колбэка), иначе его собственная
+        # запись станет «✅Ник» вместо отменяемой «× Ник».
+        viewer_id = cb.from_user.id if cb.from_user else None
         asyncio.create_task(
-            _restore_table_later(cb.bot, fresh.chat_id, fresh.message_id)
+            _restore_table_later(cb.bot, fresh.chat_id, fresh.message_id, user_id=viewer_id)
         )
 
 
-async def _restore_table_later(bot, chat_id: int, message_id: int, delay: int = 8) -> None:
+async def _restore_table_later(
+    bot, chat_id: int, message_id: int, user_id: int | None = None, delay: int = 8
+) -> None:
     """Вернуть таблицу на место после карточки занятого слота."""
     from app.db.engine import session_scope
 
@@ -141,7 +145,7 @@ async def _restore_table_later(bot, chat_id: int, message_id: int, delay: int = 
                 return  # таблицу уже обновили/заменили — всё хорошо
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
-                await publish_or_update_table(session, bot, fresh)
+                await publish_or_update_table(session, bot, fresh, user_id=user_id)
     except Exception as e:  # best-effort
         logger.warning(f"Таблица не восстановлена после карточки: {e}")
 
@@ -164,15 +168,21 @@ def build_taken_markup(slot) -> InlineKeyboardMarkup:
 
 @router.callback_query(F.data == "back")
 async def cb_back(cb: CallbackQuery) -> None:
-    """Вернуть таблицу из карточки занятого слота (досрочно)."""
+    """Вернуть таблицу из карточки занятого слота (досрочно).
+
+    Обязательно передаём user_id того, кто нажал «назад», — иначе его
+    собственная запись отрисуется как чужая «✅Ник» и её нельзя будет
+    отменить из таблицы.
+    """
     from app.db.engine import session_scope
 
+    viewer_id = cb.from_user.id if cb.from_user else None
     async with session_scope() as session:
         jam = await repo.get_active_jam(session)
         if jam is not None and jam.message_id is not None:
             fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
             if fresh is not None:
-                await publish_or_update_table(session, cb.bot, fresh)
+                await publish_or_update_table(session, cb.bot, fresh, user_id=viewer_id)
     await cb.answer()
 
 

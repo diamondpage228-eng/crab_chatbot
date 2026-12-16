@@ -116,10 +116,29 @@ def taken_slot_card_text(s: Slot) -> str:
     return "\n".join(lines)
 
 
+def resolve_viewer_id(jam: Jam, user_id: int | None) -> int | None:
+    """Кто «смотрит» таблицу при перерисовке.
+
+    В группах Telegram callback часто приходит БЕЗ from_user (приватные
+    боты). Если id не передан — берём автора самой свежей брони джема:
+    именно он обычно и инициировал перерисовку (клик «назад», авто-
+    возврат таблицы после карточки занятого слота). Иначе его собственная
+    запись отрисуется как чужая «✅Ник» и её нельзя будет отменить.
+    """
+    if user_id is not None:
+        return user_id
+    booked = [s for s in jam.slots if s.user_id is not None and s.booked_at is not None]
+    if not booked:
+        return None
+    latest = max(booked, key=lambda s: s.booked_at)
+    return latest.user_id
+
+
 def build_table_keyboard(
     jam: Jam, user_id: int | None = None, now: datetime | None = None
 ) -> InlineKeyboardMarkup:
     """Шапка с названиями инструментов + по одному ряду на таймслот."""
+    viewer_id = resolve_viewer_id(jam, user_id)
     builder = InlineKeyboardBuilder()
     cols = _columns(jam)
 
@@ -134,13 +153,14 @@ def build_table_keyboard(
     for starts_at, by_inst in upcoming_sets(jam, now):
         row = [InlineKeyboardButton(text=fmt_time(starts_at), callback_data="noop")]
         for inst in cols:
-            text, cb = _cell(by_inst.get(inst), user_id)
+            text, cb = _cell(by_inst.get(inst), viewer_id)
             row.append(InlineKeyboardButton(text=text, callback_data=cb))
         builder.row(*row)
 
-    # Админская таблица (user_id=None): под сеткой — кнопки освобождения
-    # занятых слотов, чтобы админ мог снять ЛЮБУЮ запись прямо из чата.
-    if user_id is None:
+    # Админская таблица (явный viewer_id=None, напр. публикация /open):
+    # под сеткой — кнопки освобождения занятых слотов, чтобы админ мог
+    # снять ЛЮБУЮ запись прямо из чата.
+    if viewer_id is None:
         free_btns = [
             InlineKeyboardButton(
                 text=f"🧹 {fmt_time(s.starts_at)} {short_instrument(s.instrument)}",
