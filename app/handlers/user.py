@@ -17,6 +17,26 @@ from app.services.table_service import publish_or_update_table
 router = Router(name="user")
 
 
+@router.update_observer
+async def track_group_chat_id(event) -> None:
+    """Кэш id группового чата из любого апдейта.
+
+    Нужен, чтобы пережить миграцию группы в супергруппу: Telegram меняет id
+    чата (-5289842937 -> -1005872480044), и по этому кэшу бот сам подставляет
+    новый chat_id при публикации таблицы (см. table_service._fix_migrated_chat).
+    """
+    try:
+        from app.utils.chatid import remember_chat_id
+
+        chat = getattr(event, "chat", None) or getattr(
+            getattr(event, "message", None), "chat", None
+        )
+        if chat is not None:
+            remember_chat_id(chat.id)
+    except Exception:  # никогда не роняем обработку апдейтов
+        pass
+
+
 def _display_name(message_or_cb) -> str:
     from_user = message_or_cb.from_user
     if from_user is None:

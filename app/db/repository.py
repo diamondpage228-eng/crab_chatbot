@@ -120,6 +120,17 @@ async def set_jam_message(session: AsyncSession, jam_id: int, message_id: int) -
     await session.execute(update(Jam).where(Jam.id == jam_id).values(message_id=message_id))
 
 
+async def set_all_jams_chat_id(session: AsyncSession, new_chat_id: int) -> int:
+    """Массово обновляет chat_id у всех джемов (миграция группы -> супергруппа)."""
+    res = await session.execute(update(Jam).values(chat_id=new_chat_id))
+    return res.rowcount or 0
+
+
+async def list_distinct_jam_chat_ids(session: AsyncSession) -> list[int]:
+    res = await session.execute(select(Jam.chat_id).distinct())
+    return [row[0] for row in res.all()]
+
+
 async def try_book_slot(
     session: AsyncSession,
     jam_id: int,

@@ -35,8 +35,19 @@ async def generate_friday_jam(session: AsyncSession, bot: Bot) -> Jam | None:
     starts_at, _ = times[0]
     _, ends_at = times[-1]
 
+    # chat_id: если группа мигрировала в супергруппу, settings.CHAT_ID может быть
+    # устаревшим. Приоритет: последний виденный групповой чат (он приходит из
+    # живых апдейтов Telegram) -> CHAT_ID из конфига.
+    from app.utils.chatid import last_group_chat_id
+
+    chat_id = settings.chat_id
+    cached = last_group_chat_id()
+    if cached is not None and cached != chat_id:
+        logger.warning(f"CHAT_ID={chat_id} не совпадает с активным чатом {cached} — используем {cached}")
+        chat_id = cached
+
     jam = await repo.create_jam(
-        session, starts_at=starts_at, ends_at=ends_at, chat_id=settings.chat_id
+        session, starts_at=starts_at, ends_at=ends_at, chat_id=chat_id
     )
     slots = await repo.create_slots(session, jam.id, times, INSTRUMENTS)
     await repo.deactivate_other_jams(session, keep_jam_id=jam.id)

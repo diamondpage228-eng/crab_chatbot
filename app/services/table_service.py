@@ -14,6 +14,35 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import repository as repo
 from app.db.models import Jam
 from app.services.table import build_table_keyboard, build_table_text
+from app.utils.chatid import extract_new_chat_id, is_chat_migrated_error
+
+
+async def _fix_migrated_chat(session: AsyncSession, jam: Jam, exc: BaseException) -> bool:
+    """Группа мигрировала в супергруппу: чиним chat_id на новый.
+
+    Telegram прямо сообщает новый id в тексте ошибки; дополнительно берём его
+    из callback'ов (супергруппа всегда -100..., а в ней бот точно состоит).
+    Обновляем chat_id у всех джемов и сбрасываем message_id (в супергруппе
+    старых сообщений нет — публикуем заново). True, если чат удалось исправить.
+    """
+    new_id = extract_new_chat_id(exc)
+    if new_id is None:
+        # Запасной вариант: id чата из последнего апдейта (после миграции все
+        # события приходят уже с новым id супергруппы, где бот точно состоит).
+        from app.utils.chatid import last_group_chat_id
+
+        new_id = last_group_chat_id()
+    if new_id is None or new_id == jam.chat_id:
+        return False
+    n = await repo.set_all_jams_chat_id(session, new_id)
+    await repo.set_jam_message(session, jam.id, None)
+    jam.chat_id = new_id
+    jam.message_id = None
+    logger.warning(
+        f"Чат мигрировал в супергруппу: chat_id исправлен на {new_id} "
+        f"(обновлено джемов: {n}). Публикуем таблицу заново."
+    )
+    return True
 
 
 async def publish_or_update_table(
@@ -32,6 +61,20 @@ async def publish_or_update_table(
             logger.warning(f"Таблица не опубликована (flood control): {e}")
             return False
         except TelegramAPIError as e:
+            if is_chat_migrated_error(e) and await _fix_migrated_chat(session, jam, e):
+                try:
+                    msg = await bot.send_message(
+                        chat_id=jam.chat_id, text=text, reply_markup=markup
+                    )
+                except TelegramAPIError as e2:
+                    logger.error(f"Публикация в новый чат не удалась: {e2}")
+                    return False
+                await repo.set_jam_message(session, jam.id, msg.message_id)
+                logger.info(
+                    f"Таблица джама {jam.id} опубликована в супергруппу, "
+                    f"message_id={msg.message_id}"
+                )
+                return True
             logger.error(f"Не удалось опубликовать таблицу: {e}")
             return False
         await repo.set_jam_message(session, jam.id, msg.message_id)
@@ -61,6 +104,23 @@ async def publish_or_update_table(
         # "message is not modified" — не ошибка, просто содержимое совпадает
         if "message is not modified" in str(e).lower():
             return True
+        # Миграция группы в супергруппу: старый chat_id мертв, но и message_id
+        # в новом чате может случайно существовать — чиним id и републикуем.
+        if is_chat_migrated_error(e):
+            if await _fix_migrated_chat(session, jam, e):
+                try:
+                    msg = await bot.send_message(
+                        chat_id=jam.chat_id, text=text, reply_markup=markup
+                    )
+                except TelegramAPIError as e2:
+                    logger.error(f"Публикация в новый чат не удалась: {e2}")
+                    return False
+                await repo.set_jam_message(session, jam.id, msg.message_id)
+                logger.info(
+                    f"Таблица джама {jam.id} опубликована в супергруппу, "
+                    f"message_id={msg.message_id}"
+                )
+                return True
         logger.warning(f"edit_message_text не удался ({e}), публикуем новое сообщение")
         # Сообщение могли удалить в чате — шлём новое и запоминаем id
         try:
@@ -109,6 +169,8 @@ async def republish_table_if_broken(session: AsyncSession, bot: Bot) -> bool:
                 msg = await getter(chat_id=jam.chat_id, message_id=jam.message_id)
                 needs_repost = msg.reply_markup is None
             except TelegramAPIError as e:
+                if is_chat_migrated_error(e):
+                    await _fix_migrated_chat(session, jam, e)
                 logger.warning(
                     f"Сообщение таблицы (id={jam.message_id}) недоступно: {e} — републикуем"
                 )
