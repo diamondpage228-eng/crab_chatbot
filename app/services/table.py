@@ -98,21 +98,10 @@ def taken_slot_alert_text(s: Slot, now: datetime | None = None) -> str:
         parts = ([f"{hours} ч"] if hours else []) + [f"{minutes} мин"]
         lines.append(f"⏳ До начала: {' '.join(parts)}")
     if s.user_username:
-        lines.append("🔗 Кликабельная ссылка — отдельным сообщением 👇")
+        lines.append("🔗 Нажми на @ник — откр его профиль.")
     else:
         lines.append("Публичного @ника нет — напишите человеку в чат.")
     return "\n".join(lines)
-
-
-def taken_slot_link_text(s: Slot) -> str:
-    """HTML временного сообщения под таблицей: кликабельная ссылка на занявшего."""
-    who = _plain_name(s)
-    uname = s.user_username.lstrip("@")
-    return (
-        f'👤 Этот слот занял <a href="https://t.me/{escape_html(uname)}">@{escape_html(uname)}</a>'
-        f" ({escape_html(who)}) · {fmt_time(s.starts_at)} МСК · {s.instrument}\n"
-        "Нажмите на имя, чтобы перейти в личку 💬"
-    )
 
 
 def build_table_keyboard(

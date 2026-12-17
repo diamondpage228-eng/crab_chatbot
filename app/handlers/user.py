@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -113,15 +112,12 @@ async def cb_taken(cb: CallbackQuery) -> None:
 
     - Свой слот: освобождает запись сразу (alert «Отменено», ячейка
       станет «+» при ближайшей перерисовке / после действий других).
-    - Чужой слот: alert с инфой (имя, @ник, время, инструмент). Если у
-      человека есть публичный @ник — дополнительно под таблицу отправляется
-      временное сообщение с КЛИКАБЕЛЬНОЙ ссылкой t.me/<username>, которое
-      само удаляется через ~20 секунд (видят все в чате, но это не мешает).
+    - Чужой слот: ТОЛЬКО alert-окно (видно лишь нажавшему): имя, @ник
+      (кликабельное упоминание ведёт в профиль TG), время, инструмент.
+      Никаких сообщений в чат.
     """
-    from aiogram.exceptions import TelegramAPIError
-
     from app.db.engine import session_scope
-    from app.services.table import taken_slot_alert_text, taken_slot_link_text
+    from app.services.table import taken_slot_alert_text
 
     slot_id = int(cb.data.split(":", 1)[1])
     user_id = cb.from_user.id if cb.from_user else 0
@@ -146,45 +142,14 @@ async def cb_taken(cb: CallbackQuery) -> None:
             await cb.answer(result.message, show_alert=True)
             return
 
-        # ── Чужой слот → alert + (опц.) временное сообщение со ссылкой ──
+        # ── Чужой слот → только alert (видно лишь нажавшему) ──
         await cb.answer(taken_slot_alert_text(slot), show_alert=True)
-
-        if (
-            slot.user_username
-            and jam is not None
-            and slot.jam_id == jam.id
-            and jam.message_id is not None
-            and cb.message is not None
-            and cb.message.message_id == jam.message_id
-        ):
-            try:
-                tmp = await cb.bot.send_message(
-                    chat_id=cb.message.chat.id,
-                    text=taken_slot_link_text(slot),
-                    reply_to_message_id=jam.message_id,
-                )
-                asyncio.create_task(_delete_later(cb.bot, tmp.chat.id, tmp.message_id))
-            except TelegramAPIError as e:
-                logger.warning(f"Сообщение со ссылкой на занявшего не отправлено: {e}")
 
 
 async def _admin_release(session, slot_id: int):
     from app.services.booking import admin_release_slot
 
     return await admin_release_slot(session, slot_id)
-
-
-async def _delete_later(bot, chat_id: int, message_id: int, delay: float = 20.0) -> None:
-    """Удалить временное сообщение со ссылкой, чтобы не засорять чат."""
-    from aiogram.exceptions import TelegramAPIError
-
-    try:
-        await asyncio.sleep(delay)
-        await bot.delete_message(chat_id, message_id)
-    except TelegramAPIError:
-        pass  # уже удалено/недоступно
-    except Exception as e:  # best-effort
-        logger.warning(f"Временное сообщение не удалено: {e}")
 
 
 @router.callback_query(F.data.startswith("book:"))
