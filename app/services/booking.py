@@ -55,7 +55,7 @@ async def book_slot(
             False,
             f"✋ Вы уже записаны на этот джем: "
             f"{s.starts_at:%H:%M}–{s.ends_at:%H:%M}, {s.instrument}.\n"
-            f"Сначала отмените текущую запись (кнопка ❌).",
+            f"Сначала отмените текущую запись.",
         )
 
     booked = await repo.try_book_slot(
@@ -77,7 +77,7 @@ async def book_slot(
                 False,
                 f"✋ Вы уже записаны на этот джем: "
                 f"{s.starts_at:%H:%M}–{s.ends_at:%H:%M}, {s.instrument}.\n"
-                f"Сначала отмените текущую запись (кнопка ❌).",
+                f"Сначала отмените текущую запись.",
             )
         return BookingResult(False, "😔 Увы, этот слот только что заняли. Выберите другой.")
 
