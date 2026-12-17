@@ -104,6 +104,23 @@ def taken_slot_alert_text(s: Slot, now: datetime | None = None) -> str:
     return "\n".join(lines)
 
 
+def slot_card_text(s: Slot, now: datetime | None = None) -> str:
+    """HTML-карточка СВОБОДНОГО слота для подтверждения записи в личке."""
+    current = now if now is not None else now_msk()
+    lines = [
+        "📝 <b>Подтвердите запись</b>",
+        "",
+        f"🕗 {fmt_date(s.starts_at)} {fmt_time(s.starts_at)}–{fmt_time(s.ends_at)} МСК",
+        f"🎸 Инструмент: {s.instrument}",
+    ]
+    remaining = (s.starts_at - current).total_seconds()
+    if remaining > 0:
+        hours, minutes = int(remaining // 3600), int((remaining % 3600) // 60)
+        parts = ([f"{hours} ч"] if hours else []) + [f"{minutes} мин"]
+        lines.append(f"⏳ До начала: {' '.join(parts)}")
+    return "\n".join(lines)
+
+
 def build_table_keyboard(
     jam: Jam, user_id: int | None = None, now: datetime | None = None
 ) -> InlineKeyboardMarkup:

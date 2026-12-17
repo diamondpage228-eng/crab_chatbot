@@ -93,6 +93,64 @@ async def book_slot(
     )
 
 
+async def confirm_pending_booking(
+    session: AsyncSession, pb
+) -> BookingResult:
+    """Запись слота по подтверждённой заявке (см. app.services.pending).
+
+    Все проверки — против свежего состояния БД, а не состояния на момент
+    клика «+»: заявка могла лежать в личке сколько угодно.
+    """
+    slot = await repo.get_slot(session, pb.slot_id)
+    if slot is None or slot.jam_id != pb.jam_id:
+        return BookingResult(False, "❗ Слот больше не существует.")
+
+    jam = await repo.get_jam_by_id(session, pb.jam_id)
+    active = await repo.get_active_jam(session)
+    if jam is None or active is None or active.id != pb.jam_id:
+        return BookingResult(False, "❗ Набор на этот джем уже закрыт.")
+
+    now = now_msk()
+    if slot.starts_at <= now:
+        return BookingResult(False, "❗ Этот сет уже начался или прошёл.")
+    if slot.user_id is not None:
+        return BookingResult(
+            False,
+            f"😔 Увы, этот слот только что заняли ({slot.user_name}). "
+            f"Выберите другой в таблице.",
+        )
+
+    mine = await repo.get_user_slots_in_jam(session, pb.jam_id, pb.user_id)
+    if mine:
+        s = mine[0]
+        return BookingResult(
+            False,
+            f"✋ Вы уже записаны на этот джем: "
+            f"{s.starts_at:%H:%M}–{s.ends_at:%H:%M}, {s.instrument}.\n"
+            f"Сначала отмените текущую запись.",
+        )
+
+    booked = await repo.try_book_slot(
+        session,
+        jam_id=pb.jam_id,
+        slot_id=slot.id,
+        user_id=pb.user_id,
+        user_name=pb.user_name,
+        booked_at=now,
+        user_username=pb.user_username,
+    )
+    if not booked:
+        return BookingResult(False, "😔 Увы, этот слот только что заняли. Выберите другой.")
+    await session.flush()
+
+    return BookingResult(
+        True,
+        f"✅ Вы записаны: {slot.starts_at:%H:%M}–{slot.ends_at:%H:%M}, {slot.instrument}. "
+        f"Напомним в личку за 2 часа.",
+        changed=True,
+    )
+
+
 async def cancel_slot(
     session: AsyncSession,
     jam: Jam,
