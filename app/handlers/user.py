@@ -17,7 +17,10 @@ from app.services.table_service import publish_or_update_table
 router = Router(name="user")
 
 
-@router.update_observer
+# ВАЖНО: используем router.observers.update — это стабильный API aiogram 3.x.
+# (update_observer появился только в aiogram 3.20+ и на старых версиях роняет
+# бота с AttributeError при импорте.)
+@router.observers.update
 async def track_group_chat_id(event) -> None:
     """Кэш id группового чата из любого апдейта.
 
