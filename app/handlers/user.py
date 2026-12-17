@@ -17,10 +17,6 @@ from app.services.table_service import publish_or_update_table
 router = Router(name="user")
 
 
-# ВАЖНО: используем router.observers.update — это стабильный API aiogram 3.x.
-# (update_observer появился только в aiogram 3.20+ и на старых версиях роняет
-# бота с AttributeError при импорте.)
-@router.observers.update
 async def track_group_chat_id(event) -> None:
     """Кэш id группового чата из любого апдейта.
 
@@ -31,13 +27,24 @@ async def track_group_chat_id(event) -> None:
     try:
         from app.utils.chatid import remember_chat_id
 
-        chat = getattr(event, "chat", None) or getattr(
-            getattr(event, "message", None), "chat", None
-        )
+        # event может быть Update (observer) или Message/CallbackQuery (хендлер)
+        chat = getattr(event, "chat", None)
+        if chat is None:
+            for inner in ("message", "edited_message", "callback_query"):
+                sub = getattr(event, inner, None)
+                if sub is not None and getattr(sub, "chat", None) is not None:
+                    chat = sub.chat
+                    break
         if chat is not None:
             remember_chat_id(chat.id)
     except Exception:  # никогда не роняем обработку апдейтов
         pass
+
+
+# Регистрация кэша id чата: см. app/main.py (dp.update.outer_middleware).
+# Здесь хендлер оставлен как резервный: вызывается из message/cb-хендлеров
+# через aiogram middleware, сам ничего не регистрирует (в старых aiogram 3.x
+# нет router.update_observer, и декоратор на модульном уровне ронял бота).
 
 
 def _display_name(message_or_cb) -> str:

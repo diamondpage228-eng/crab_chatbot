@@ -48,6 +48,27 @@ async def main() -> None:
         session=session,
     )
     dp = Dispatcher()
+
+    # Кэш id группового чата из КАЖДОГО апдейта (нужен для авто-починки после
+    # миграции группы в супергруппу). outer_middleware — стабильный API aiogram
+    # 3.x; router.update_observer есть только в 3.20+ и на старых версиях ронял
+    # бота при импорте (AttributeError -> краш-цикл контейнера).
+    from app.utils.chatid import remember_chat_id
+
+    @dp.update.outer_middleware()
+    async def cache_group_chat_id(handler, event, data):
+        try:
+            upd = getattr(event, "update", None) or event
+            for attr in ("message", "edited_message", "callback_query"):
+                sub = getattr(upd, attr, None)
+                chat = getattr(sub, "chat", None) if sub is not None else None
+                if chat is not None and getattr(chat, "id", None) is not None:
+                    remember_chat_id(chat.id)
+                    break
+        except Exception:
+            pass
+        return await handler(event, data)
+
     dp.include_router(admin.router)  # админ-команды раньше пользовательских callback'ов
     dp.include_router(user.router)
 
