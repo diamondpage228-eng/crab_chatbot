@@ -129,7 +129,18 @@ async def cb_taken(cb: CallbackQuery) -> None:
             await cb.answer("Этот слот уже свободен — успевайте! 😉", show_alert=True)
             return
 
-        await cb.answer(taken_slot_alert_text(slot), show_alert=True)
+        viewer_id = cb.from_user.id if cb.from_user else None
+        is_mine = viewer_id is not None and slot.user_id == viewer_id
+
+        # Свою запись не показываем как чужую: карточка «Это ваша запись»
+        # с кнопкой отмены (без ссылки на себя и без alert-окна).
+        if is_mine:
+            card_text = taken_slot_card_text(slot, is_mine=True)
+            card_markup = build_mine_markup(slot)
+        else:
+            await cb.answer(taken_slot_alert_text(slot), show_alert=True)
+            card_text = taken_slot_card_text(slot)
+            card_markup = build_taken_markup(slot)
 
         # Если это слот активного джема и таблица ещё висит — временно
         # показываем вместо неё карточку со ссылкой на занявшего.
@@ -145,16 +156,15 @@ async def cb_taken(cb: CallbackQuery) -> None:
             await cb.bot.edit_message_text(
                 chat_id=fresh.chat_id,
                 message_id=fresh.message_id,
-                text=taken_slot_card_text(slot),
-                reply_markup=build_taken_markup(slot),
+                text=card_text,
+                reply_markup=card_markup,
             )
         except TelegramAPIError as e:
             logger.warning(f"Карточка занятого слота не показана: {e}")
             return
 
-        # Вернуть таблицу через 8 секунд. Таблицу перерисовываем с НИКОМ
-        # того, кто смотрит (user_id из колбэка), иначе его собственная
-        # запись станет «✅Ник» вместо отменяемой «× Ник».
+        # Вернуть таблицу почти сразу (см. _restore_table_later): карточка
+        # подменяет общее сообщение таблицы, поэтому держать её долго нельзя.
         viewer_id = cb.from_user.id if cb.from_user else None
         asyncio.create_task(
             _restore_table_later(cb.bot, fresh.chat_id, fresh.message_id, user_id=viewer_id)
@@ -162,9 +172,13 @@ async def cb_taken(cb: CallbackQuery) -> None:
 
 
 async def _restore_table_later(
-    bot, chat_id: int, message_id: int, user_id: int | None = None, delay: int = 8
+    bot, chat_id: int, message_id: int, user_id: int | None = None, delay: float = 1.5
 ) -> None:
-    """Вернуть таблицу на место после карточки занятого слота."""
+    """Вернуть таблицу на место после карточки занятого слота.
+
+    Пауза маленькая (1.5 сек): карточка видна недолго, зато таблица
+    НЕ успевает надолго скрыться для остальных участников чата.
+    """
     from app.db.engine import session_scope
 
     try:
@@ -194,6 +208,20 @@ def build_taken_markup(slot) -> InlineKeyboardMarkup:
         )
     buttons.append(InlineKeyboardButton(text="⬅️ К таблице", callback_data="back"))
     return InlineKeyboardMarkup(inline_keyboard=[buttons])
+
+
+def build_mine_markup(slot) -> InlineKeyboardMarkup:
+    """Кнопки карточки СВОЕЙ записи: отмена + назад к таблице."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🗑 Отменить мою запись", callback_data=f"cancel:{slot.id}"
+                )
+            ],
+            [InlineKeyboardButton(text="⬅️ К таблице", callback_data="back")],
+        ]
+    )
 
 
 @router.callback_query(F.data == "back")

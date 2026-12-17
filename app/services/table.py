@@ -98,9 +98,21 @@ def taken_slot_alert_text(s: Slot, now: datetime | None = None) -> str:
     return "\n".join(lines)
 
 
-def taken_slot_card_text(s: Slot) -> str:
-    """HTML карточки со ССЫЛКОЙ на занявшего (показывается вместо таблицы)."""
+def taken_slot_card_text(s: Slot, is_mine: bool = False) -> str:
+    """HTML карточки со ССЫЛКОЙ на занявшего (показывается вместо таблицы).
+
+    is_mine=True — карточка открыта самим занявшим: добавляем подсказку,
+    что слот можно отменить кнопкой ниже.
+    """
     who = _plain_name(s)
+    if is_mine:
+        lines = [
+            "🎸 <b>Это ваша запись</b>",
+            f"🕗 {fmt_time(s.starts_at)}–{fmt_time(s.ends_at)} МСК · {s.instrument}",
+            "",
+            "Чтобы освободить слот — нажмите «🗑 Отменить мою запись».",
+        ]
+        return "\n".join(lines)
     lines = [
         "🎸 <b>Этот слот занят</b>",
         f"🕗 {fmt_time(s.starts_at)}–{fmt_time(s.ends_at)} МСК · {s.instrument}",
@@ -116,29 +128,20 @@ def taken_slot_card_text(s: Slot) -> str:
     return "\n".join(lines)
 
 
-def resolve_viewer_id(jam: Jam, user_id: int | None) -> int | None:
-    """Кто «смотрит» таблицу при перерисовке.
-
-    В группах Telegram callback часто приходит БЕЗ from_user (приватные
-    боты). Если id не передан — берём автора самой свежей брони джема:
-    именно он обычно и инициировал перерисовку (клик «назад», авто-
-    возврат таблицы после карточки занятого слота). Иначе его собственная
-    запись отрисуется как чужая «✅Ник» и её нельзя будет отменить.
-    """
-    if user_id is not None:
-        return user_id
-    booked = [s for s in jam.slots if s.user_id is not None and s.booked_at is not None]
-    if not booked:
-        return None
-    latest = max(booked, key=lambda s: s.booked_at)
-    return latest.user_id
-
-
 def build_table_keyboard(
     jam: Jam, user_id: int | None = None, now: datetime | None = None
 ) -> InlineKeyboardMarkup:
-    """Шапка с названиями инструментов + по одному ряду на таймслот."""
-    viewer_id = resolve_viewer_id(jam, user_id)
+    """Шапка с названиями инструментов + по одному ряду на таймслот.
+
+    ВАЖНО: таблица в группе — ОДНО сообщение для ВСЕХ, поэтому рисовать
+    «× Ник» (крестик) у своей записи смысла нет — каждый бы видел крестик
+    у последнего кликнувшего. Все занятые ячейки показываются одинаково
+    для всех: «✅Ник» → клик открывает карточку занявшего, а ОТМЕНА своей
+    записи — через кнопку «🗑 Отменить мою запись» внутри этой карточки.
+    Параметр user_id оставлен для совместимости вызовов и больше не влияет
+    на отрисовку.
+    """
+    viewer_id = None  # единый вид таблицы для всех участников чата
     builder = InlineKeyboardBuilder()
     cols = _columns(jam)
 
