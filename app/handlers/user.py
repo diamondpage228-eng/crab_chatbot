@@ -130,10 +130,9 @@ async def cb_taken(cb: CallbackQuery) -> None:
             await cb.answer("Этот слот уже свободен — успевайте! 😉", show_alert=True)
             return
 
-        # ── Свой слот (или админ) → освободить без карточек и мигания ──
-        if slot.user_id == user_id or is_admin:
-            result = await cancel_slot(session, jam, slot_id, user_id) if not is_admin \
-                else await _admin_release(session, slot_id)
+        # ── Свой слот → освободить сразу, без карточек и мигания ──
+        if slot.user_id == user_id:
+            result = await cancel_slot(session, jam, slot_id, user_id)
             if result.changed:
                 fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
                 if fresh is not None:
@@ -142,14 +141,54 @@ async def cb_taken(cb: CallbackQuery) -> None:
             await cb.answer(result.message, show_alert=True)
             return
 
+        # ── Чужой слот, админ → подтверждение снятия (таблица не трогается) ──
+        if is_admin:
+            kb = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="🗑 Да, освободить слот",
+                    callback_data=f"confirmfree:{slot_id}",
+                ),
+                InlineKeyboardButton(text="↩️ Отмена", callback_data="noop"),
+            ]])
+            info = taken_slot_alert_text(slot)
+            await cb.message.answer(
+                f"⚠️ <b>Подтвердите освобождение</b>\n\n{info}\n\n"
+                "Снять эту запись? Слот станет свободным.",
+                reply_markup=kb,
+            )
+            await cb.answer("Нужно подтвердить действие 👇")
+            return
+
         # ── Чужой слот → только alert (видно лишь нажавшему) ──
         await cb.answer(taken_slot_alert_text(slot), show_alert=True)
 
 
-async def _admin_release(session, slot_id: int):
+@router.callback_query(F.data.startswith("confirmfree:"))
+async def cb_confirm_free(cb: CallbackQuery) -> None:
+    """Админ подтвердил снятие чужой записи."""
+    from app.db.engine import session_scope
     from app.services.booking import admin_release_slot
 
-    return await admin_release_slot(session, slot_id)
+    slot_id = int(cb.data.split(":", 1)[1])
+    user_id = cb.from_user.id if cb.from_user else 0
+    if not get_settings().is_admin(user_id):
+        await cb.answer("Это действие только для админа.", show_alert=True)
+        return
+
+    async with session_scope() as session:
+        jam = await repo.get_active_jam(session)
+        result = await admin_release_slot(session, slot_id)
+        if result.changed and jam is not None:
+            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+            if fresh is not None:
+                await session.commit()
+                await publish_or_update_table(session, cb.bot, fresh)
+        # Убираем кнопки из сообщения подтверждения, чтобы не жалли повторно
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await cb.answer(result.message, show_alert=True)
 
 
 @router.callback_query(F.data.startswith("book:"))
