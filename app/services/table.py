@@ -31,20 +31,22 @@ from app.utils.now import now_msk
 MAX_NAME_LEN = 6  # ник в кнопке: "✅" + 6 символов умещается в колонку
 
 
-def _cell(s: Slot | None, user_id: int | None) -> tuple[str, str]:
+def _cell(s: Slot | None, user_id: int | None = None) -> tuple[str, str]:
     """(текст кнопки, callback_data) для одной ячейки — ОДНА СТРОКА, без названий.
 
-    Название инструмента — в шапке таблицы (строкой выше), поэтому здесь
-    только статус: «+», «✅Ник» или «× Ник» (своя запись — отмена).
+    Таблица в группе — ОДНО сообщение на всех, поэтому вид обязан быть
+    одинаковым для каждого: занятые слоты всегда «@Ник» (клик → alert с
+    инфой и @-ссылкой на занявшего), свободные — «+» (клик бронирует).
+    Свою запись владелец тоже видит как «@Ник»: клик по ней ОСВОБОЖДАЕТ
+    слот (проверка владельца — на сервере, в cb_taken).
+    Параметр user_id оставлен для совместимости и не влияет на отрисовку.
     """
     if s is None:
         return ("—", "noop")
     if s.user_id is None:
         return ("+", f"book:{s.id}")
     who = (s.user_name or "?").replace("\n", " ").strip()[:MAX_NAME_LEN]
-    if user_id is not None and s.user_id == user_id:
-        return (f"× {who}", f"cancel:{s.id}")
-    return (f"✅{who}", f"taken:{s.id}")
+    return (f"@{who}", f"taken:{s.id}")
 
 
 def upcoming_sets(jam: Jam, now: datetime | None = None) -> list[tuple[datetime, dict[str, Slot]]]:
@@ -76,15 +78,17 @@ def _plain_name(s: Slot) -> str:
 
 
 def taken_slot_alert_text(s: Slot, now: datetime | None = None) -> str:
-    """Краткая инфа для alert-окна при клике на чужой занятый слот.
+    """Alert-окно при клике на ЧУЖОЙ занятый слот.
 
-    Ссылки в alert некликабельны — саму ссылку бот показывает карточкой
-    под таблицей (см. taken_slot_card_text).
+    В alert-окне Telegram ссылки некликабельны, поэтому показываем @ник
+    текстом — человек может его скопировать/набрать; плюс даём id сообщения
+    с таблицей, чтобы бот мог отправить под таблицей временное сообщение
+    с КЛИКАБЕЛЬНОЙ ссылкой t.me/<username> (его видит только кликнувший).
     """
     who = _plain_name(s)
-    uname = f" (@{s.user_username.lstrip('@')})" if s.user_username else ""
+    uname = f"@{s.user_username.lstrip('@')}" if s.user_username else ""
     lines = [
-        f"🎸 Слот занят: {who}{uname}",
+        f"🎸 Занято: {who}" + (f" · {uname}" if uname else ""),
         f"🕗 {fmt_time(s.starts_at)}–{fmt_time(s.ends_at)} МСК · {s.instrument}",
     ]
     current = now if now is not None else now_msk()
@@ -94,38 +98,21 @@ def taken_slot_alert_text(s: Slot, now: datetime | None = None) -> str:
         parts = ([f"{hours} ч"] if hours else []) + [f"{minutes} мин"]
         lines.append(f"⏳ До начала: {' '.join(parts)}")
     if s.user_username:
-        lines.append("👇 Ссылка на человека — под таблицей")
-    return "\n".join(lines)
-
-
-def taken_slot_card_text(s: Slot, is_mine: bool = False) -> str:
-    """HTML карточки со ССЫЛКОЙ на занявшего (показывается вместо таблицы).
-
-    is_mine=True — карточка открыта самим занявшим: добавляем подсказку,
-    что слот можно отменить кнопкой ниже.
-    """
-    who = _plain_name(s)
-    if is_mine:
-        lines = [
-            "🎸 <b>Это ваша запись</b>",
-            f"🕗 {fmt_time(s.starts_at)}–{fmt_time(s.ends_at)} МСК · {s.instrument}",
-            "",
-            "Чтобы освободить слот — нажмите «🗑 Отменить мою запись».",
-        ]
-        return "\n".join(lines)
-    lines = [
-        "🎸 <b>Этот слот занят</b>",
-        f"🕗 {fmt_time(s.starts_at)}–{fmt_time(s.ends_at)} МСК · {s.instrument}",
-        "",
-    ]
-    if s.user_username:
-        uname = s.user_username.lstrip("@")
-        lines.append(f'👤 Занял: <a href="https://t.me/{uname}">@{escape_html(uname)}</a> ({escape_html(who)})')
-        lines.append("Нажмите на имя или кнопку ниже, чтобы перейти в личку 💬")
+        lines.append("🔗 Кликабельная ссылка — отдельным сообщением 👇")
     else:
-        lines.append(f"👤 Занял: {escape_html(who)}")
-        lines.append("Публичный @ник не задан — напишите человеку в чат.")
+        lines.append("Публичного @ника нет — напишите человеку в чат.")
     return "\n".join(lines)
+
+
+def taken_slot_link_text(s: Slot) -> str:
+    """HTML временного сообщения под таблицей: кликабельная ссылка на занявшего."""
+    who = _plain_name(s)
+    uname = s.user_username.lstrip("@")
+    return (
+        f'👤 Этот слот занял <a href="https://t.me/{escape_html(uname)}">@{escape_html(uname)}</a>'
+        f" ({escape_html(who)}) · {fmt_time(s.starts_at)} МСК · {s.instrument}\n"
+        "Нажмите на имя, чтобы перейти в личку 💬"
+    )
 
 
 def build_table_keyboard(
@@ -133,15 +120,15 @@ def build_table_keyboard(
 ) -> InlineKeyboardMarkup:
     """Шапка с названиями инструментов + по одному ряду на таймслот.
 
-    ВАЖНО: таблица в группе — ОДНО сообщение для ВСЕХ, поэтому рисовать
-    «× Ник» (крестик) у своей записи смысла нет — каждый бы видел крестик
-    у последнего кликнувшего. Все занятые ячейки показываются одинаково
-    для всех: «✅Ник» → клик открывает карточку занявшего, а ОТМЕНА своей
-    записи — через кнопку «🗑 Отменить мою запись» внутри этой карточки.
+    ВАЖНО: таблица в группе — ОДНО сообщение для ВСЕХ, поэтому вид
+    одинаков для каждого участника. Занятые слоты показываются как
+    «@Ник» (callback taken): клик по ЧУЖОМУ слоту открывает alert с инфой
+    и ссылкой на занявшего; клик по СВОЕМУ слоту ОСВОБОЖДАЕТ его
+    (проверка владельца на сервере). Таличное сообщение при этом НИКОГДА
+    не подменяется — таблица не мигает.
     Параметр user_id оставлен для совместимости вызовов и больше не влияет
     на отрисовку.
     """
-    viewer_id = None  # единый вид таблицы для всех участников чата
     builder = InlineKeyboardBuilder()
     cols = _columns(jam)
 
@@ -152,29 +139,27 @@ def build_table_keyboard(
     ]
     builder.row(*header)
 
-    # ── Ряды: время + статус ячеек (+ / ✅ник / ×ник) ──
+    # ── Ряды: время + статус ячеек (+ / @ник) ──
     for starts_at, by_inst in upcoming_sets(jam, now):
         row = [InlineKeyboardButton(text=fmt_time(starts_at), callback_data="noop")]
         for inst in cols:
-            text, cb = _cell(by_inst.get(inst), viewer_id)
+            text, cb = _cell(by_inst.get(inst))
             row.append(InlineKeyboardButton(text=text, callback_data=cb))
         builder.row(*row)
 
-    # Админская таблица (явный viewer_id=None, напр. публикация /open):
-    # под сеткой — кнопки освобождения занятых слотов, чтобы админ мог
-    # снять ЛЮБУЮ запись прямо из чата.
-    if viewer_id is None:
-        free_btns = [
-            InlineKeyboardButton(
-                text=f"🧹 {fmt_time(s.starts_at)} {short_instrument(s.instrument)}",
-                callback_data=f"free:{s.id}",
-            )
-            for _, by_inst in upcoming_sets(jam, now)
-            for s in by_inst.values()
-            if s.user_id is not None
-        ]
-        for i in range(0, len(free_btns), 2):
-            builder.row(*free_btns[i : i + 2])
+    # Под таблицей — кнопки освобождения занятых слотов (для админа;
+    # не-админ снимает СВОЮ запись кликом по ячейке, см. cb_taken).
+    free_btns = [
+        InlineKeyboardButton(
+            text=f"🧹 {fmt_time(s.starts_at)} {short_instrument(s.instrument)}",
+            callback_data=f"free:{s.id}",
+        )
+        for _, by_inst in upcoming_sets(jam, now)
+        for s in by_inst.values()
+        if s.user_id is not None
+    ]
+    for i in range(0, len(free_btns), 2):
+        builder.row(*free_btns[i : i + 2])
 
     return builder.as_markup()
 
@@ -189,7 +174,8 @@ def build_table_text(jam: Jam, now: datetime | None = None) -> str:
         f"✋ Одна запись на человека · занято {booked}/{len(jam.slots)}\n"
         f"🕓 Сеты в таблице: {sets_line}\n\n"
         "<i>Строки — время сетов, столбцы — инструменты.\n"
-        "+ свободно · ✅ник занят · ×ник ваш слот (нажмите, чтобы отменить)</i>"
+        "+ свободно · @ник занят\n"
+        "Клик по своему слоту — отменить, по чужому — инфо и ссылка 👤</i>"
     )
 
 

@@ -62,7 +62,8 @@ HELP_TEXT = (
     "<b>Как записаться:</b>\n"
     "1️⃣ Дождитесь таблицы слотов в чате (её публикует админ командой /gen).\n"
     "2️⃣ Нажмите «+» в свободной ячейке своего инструмента.\n"
-    "3️⃣ Отменить — нажмите свой слот ещё раз (кнопка с ником и ×).\n\n"
+    "3️⃣ Отменить — нажмите свой слот ещё раз (кнопка с вашим ником).\n"
+    "4️⃣ Клик по чужому слоту — инфо о человеке и ссылка на его профиль.\n\n"
     "✋ Правило: один человек — одна запись за джем.\n"
     "⏰ За 2 часа до вашего сета придёт напоминание в личку."
 )
@@ -108,20 +109,24 @@ async def cb_noop(cb: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("taken:"))
 async def cb_taken(cb: CallbackQuery) -> None:
-    """Клик по чужому занятому слоту: окошко с инфо и ССЫЛКОЙ на занявшего.
+    """Клик по занятому слоту. Таблица НЕ подменяется (не мигает).
 
-    В alert-окне Telegram ссылки некликабельны, поэтому:
-    1) alert с краткой инфой (время, инструмент, ник) — сразу;
-    2) временная карточка вместо сообщения с таблицей:
-       имя занявшего — кликабельная ссылка на профиль + кнопка «Написать».
-       Через несколько секунд таблица возвращается на место.
+    - Свой слот: освобождает запись сразу (alert «Отменено», ячейка
+      станет «+» при ближайшей перерисовке / после действий других).
+    - Чужой слот: alert с инфой (имя, @ник, время, инструмент). Если у
+      человека есть публичный @ник — дополнительно под таблицу отправляется
+      временное сообщение с КЛИКАБЕЛЬНОЙ ссылкой t.me/<username>, которое
+      само удаляется через ~20 секунд (видят все в чате, но это не мешает).
     """
     from aiogram.exceptions import TelegramAPIError
 
     from app.db.engine import session_scope
-    from app.services.table import taken_slot_alert_text, taken_slot_card_text
+    from app.services.table import taken_slot_alert_text, taken_slot_link_text
 
     slot_id = int(cb.data.split(":", 1)[1])
+    user_id = cb.from_user.id if cb.from_user else 0
+    is_admin = get_settings().is_admin(user_id)
+
     async with session_scope() as session:
         jam = await repo.get_active_jam(session)
         slot = await repo.get_slot(session, slot_id)
@@ -129,119 +134,57 @@ async def cb_taken(cb: CallbackQuery) -> None:
             await cb.answer("Этот слот уже свободен — успевайте! 😉", show_alert=True)
             return
 
-        viewer_id = cb.from_user.id if cb.from_user else None
-        is_mine = viewer_id is not None and slot.user_id == viewer_id
-
-        # Свою запись не показываем как чужую: карточка «Это ваша запись»
-        # с кнопкой отмены (без ссылки на себя и без alert-окна).
-        if is_mine:
-            card_text = taken_slot_card_text(slot, is_mine=True)
-            card_markup = build_mine_markup(slot)
-        else:
-            await cb.answer(taken_slot_alert_text(slot), show_alert=True)
-            card_text = taken_slot_card_text(slot)
-            card_markup = build_taken_markup(slot)
-
-        # Если это слот активного джема и таблица ещё висит — временно
-        # показываем вместо неё карточку со ссылкой на занявшего.
-        if jam is None or slot.jam_id != jam.id or jam.message_id is None:
-            return
-        if cb.message is None or cb.message.message_id != jam.message_id:
-            return  # таблица уже обновлена/заменена — не трогаем
-
-        fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
-        if fresh is None:
-            return
-        try:
-            await cb.bot.edit_message_text(
-                chat_id=fresh.chat_id,
-                message_id=fresh.message_id,
-                text=card_text,
-                reply_markup=card_markup,
-            )
-        except TelegramAPIError as e:
-            logger.warning(f"Карточка занятого слота не показана: {e}")
+        # ── Свой слот (или админ) → освободить без карточек и мигания ──
+        if slot.user_id == user_id or is_admin:
+            result = await cancel_slot(session, jam, slot_id, user_id) if not is_admin \
+                else await _admin_release(session, slot_id)
+            if result.changed:
+                fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+                if fresh is not None:
+                    await session.commit()
+                    await publish_or_update_table(session, cb.bot, fresh)
+            await cb.answer(result.message, show_alert=True)
             return
 
-        # Вернуть таблицу почти сразу (см. _restore_table_later): карточка
-        # подменяет общее сообщение таблицы, поэтому держать её долго нельзя.
-        viewer_id = cb.from_user.id if cb.from_user else None
-        asyncio.create_task(
-            _restore_table_later(cb.bot, fresh.chat_id, fresh.message_id, user_id=viewer_id)
-        )
+        # ── Чужой слот → alert + (опц.) временное сообщение со ссылкой ──
+        await cb.answer(taken_slot_alert_text(slot), show_alert=True)
+
+        if (
+            slot.user_username
+            and jam is not None
+            and slot.jam_id == jam.id
+            and jam.message_id is not None
+            and cb.message is not None
+            and cb.message.message_id == jam.message_id
+        ):
+            try:
+                tmp = await cb.bot.send_message(
+                    chat_id=cb.message.chat.id,
+                    text=taken_slot_link_text(slot),
+                    reply_to_message_id=jam.message_id,
+                )
+                asyncio.create_task(_delete_later(cb.bot, tmp.chat.id, tmp.message_id))
+            except TelegramAPIError as e:
+                logger.warning(f"Сообщение со ссылкой на занявшего не отправлено: {e}")
 
 
-async def _restore_table_later(
-    bot, chat_id: int, message_id: int, user_id: int | None = None, delay: float = 1.5
-) -> None:
-    """Вернуть таблицу на место после карточки занятого слота.
+async def _admin_release(session, slot_id: int):
+    from app.services.booking import admin_release_slot
 
-    Пауза маленькая (1.5 сек): карточка видна недолго, зато таблица
-    НЕ успевает надолго скрыться для остальных участников чата.
-    """
-    from app.db.engine import session_scope
+    return await admin_release_slot(session, slot_id)
+
+
+async def _delete_later(bot, chat_id: int, message_id: int, delay: float = 20.0) -> None:
+    """Удалить временное сообщение со ссылкой, чтобы не засорять чат."""
+    from aiogram.exceptions import TelegramAPIError
 
     try:
         await asyncio.sleep(delay)
-        async with session_scope() as session:
-            jam = await repo.get_active_jam(session)
-            if jam is None or jam.message_id != message_id:
-                return  # таблицу уже обновили/заменили — всё хорошо
-            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
-            if fresh is not None:
-                await publish_or_update_table(session, bot, fresh, user_id=user_id)
+        await bot.delete_message(chat_id, message_id)
+    except TelegramAPIError:
+        pass  # уже удалено/недоступно
     except Exception as e:  # best-effort
-        logger.warning(f"Таблица не восстановлена после карточки: {e}")
-
-
-def build_taken_markup(slot) -> InlineKeyboardMarkup:
-    """Кнопки карточки занятого слота: ссылка на личку + назад к таблице."""
-    buttons = []
-    if slot.user_username:
-        uname = slot.user_username.lstrip("@")
-        buttons.append(
-            InlineKeyboardButton(text=f"💬 Написать @{uname}", url=f"https://t.me/{uname}")
-        )
-    else:
-        buttons.append(
-            InlineKeyboardButton(text="ℹ️ Ника нет — напишите в чат", callback_data="noop")
-        )
-    buttons.append(InlineKeyboardButton(text="⬅️ К таблице", callback_data="back"))
-    return InlineKeyboardMarkup(inline_keyboard=[buttons])
-
-
-def build_mine_markup(slot) -> InlineKeyboardMarkup:
-    """Кнопки карточки СВОЕЙ записи: отмена + назад к таблице."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="🗑 Отменить мою запись", callback_data=f"cancel:{slot.id}"
-                )
-            ],
-            [InlineKeyboardButton(text="⬅️ К таблице", callback_data="back")],
-        ]
-    )
-
-
-@router.callback_query(F.data == "back")
-async def cb_back(cb: CallbackQuery) -> None:
-    """Вернуть таблицу из карточки занятого слота (досрочно).
-
-    Обязательно передаём user_id того, кто нажал «назад», — иначе его
-    собственная запись отрисуется как чужая «✅Ник» и её нельзя будет
-    отменить из таблицы.
-    """
-    from app.db.engine import session_scope
-
-    viewer_id = cb.from_user.id if cb.from_user else None
-    async with session_scope() as session:
-        jam = await repo.get_active_jam(session)
-        if jam is not None and jam.message_id is not None:
-            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
-            if fresh is not None:
-                await publish_or_update_table(session, cb.bot, fresh, user_id=viewer_id)
-    await cb.answer()
+        logger.warning(f"Временное сообщение не удалено: {e}")
 
 
 @router.callback_query(F.data.startswith("book:"))
