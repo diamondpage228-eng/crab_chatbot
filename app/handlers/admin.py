@@ -27,7 +27,8 @@ ADMIN_HELP_TEXT = (
     "/slots — список занятых слотов с id (кто, когда, инструмент)\n"
     "/release &lt;slot_id&gt; — освободить конкретный слот\n"
     "/chatid — показать текущий chat_id и подсказать новый после миграции группы\n"
-    "🧹 Кнопка «освободить» у занятого слота в таблице (админ-вид) — то же самое, без id\n\n"
+    "🧹 Кнопок освобождения под таблицей нет: админ снимает ЛЮБУЮ запись,\n"
+    "    просто кликнув по занятому слоту (@ник) в таблице\n\n"
     "ℹ️ Автогенерация таблицы по расписанию отключена — только вручную через /gen.\n"
     "Напоминания за 2 часа до сета шлются автоматически."
 )
@@ -206,17 +207,12 @@ async def cmd_slots(message: Message) -> None:
 
 @router.callback_query(F.data.startswith("free:"))
 async def cb_free(cb: CallbackQuery) -> None:
-    """Кнопка 🧹 у занятого слота в админ-режиме."""
-    if not _is_admin(cb):
-        await cb.answer("Только для админов", show_alert=True)
-        return
-    slot_id = int(cb.data.split(":", 1)[1])
-    from app.db.engine import session_scope
+    """Легаси-кнопки «🧹 освободить» удалены из таблицы.
 
-    async with session_scope() as session:
-        result = await admin_release_slot(session, slot_id)
-        jam = await repo.get_active_jam(session)
-        if jam is not None:
-            fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
-            await publish_or_update_table(session, cb.bot, fresh or jam)
-        await cb.answer(result.message, show_alert=True)
+    Хендлер оставлен, чтобы старые сообщения с такими кнопками не вызывали
+    ошибок; админ снимает любую запись кликом по занятому слоту (cb_taken).
+    """
+    await cb.answer(
+        "Кнопок освобождения больше нет — кликните по занятому слоту в таблице.",
+        show_alert=True,
+    )

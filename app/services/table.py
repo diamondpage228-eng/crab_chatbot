@@ -136,19 +136,9 @@ def build_table_keyboard(
             row.append(InlineKeyboardButton(text=text, callback_data=cb))
         builder.row(*row)
 
-    # Под таблицей — кнопки освобождения занятых слотов (для админа;
-    # не-админ снимает СВОЮ запись кликом по ячейке, см. cb_taken).
-    free_btns = [
-        InlineKeyboardButton(
-            text=f"🧹 {fmt_time(s.starts_at)} {short_instrument(s.instrument)}",
-            callback_data=f"free:{s.id}",
-        )
-        for _, by_inst in upcoming_sets(jam, now)
-        for s in by_inst.values()
-        if s.user_id is not None
-    ]
-    for i in range(0, len(free_btns), 2):
-        builder.row(*free_btns[i : i + 2])
+    # Кнопок-«метёл» под таблицей БОЛЬШЕ НЕТ: админ освобождает любой слот
+    # кликом по занятой ячейке (см. cb_taken / cb_free в user.py),
+    # обычный пользователь так же снимает СВОЮ запись.
 
     return builder.as_markup()
 
