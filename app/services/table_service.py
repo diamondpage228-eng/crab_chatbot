@@ -45,27 +45,69 @@ async def _fix_migrated_chat(session: AsyncSession, jam: Jam, exc: BaseException
     return True
 
 
+def _comment_to() -> int | None:
+    """id поста канала, под которым публикуем таблицу-комментарий (или None)."""
+    from app.config import get_settings
+    from app.utils.chatid import last_discussion_message_id
+
+    return get_settings().discussion_post_id or last_discussion_message_id()
+
+
+async def _send_table(
+    bot: Bot, chat_id: int, text: str, markup, comment_to: int | None = None
+):
+    kwargs = {}
+    if comment_to:
+        # Комментарий под постом канала: reply_parameters.comment_to.
+        # ВАЖНО: в aiogram 3.x у ReplyParameters есть allow_sending_without_reply
+        # по умолчанию True — с comment_to Telegram вернёт ошибку
+        # "message to comment not found", если бот не видит исходный пост.
+        # Поэтому отключаем фолбэк явно: тогда ошибка честная, и вызывающий код
+        # перехватит её и опубликует таблицу обычным сообщением.
+        from aiogram.types import ReplyParameters
+
+        kwargs["reply_parameters"] = ReplyParameters(
+            message_id=int(comment_to),
+            comment_to=int(comment_to),
+            allow_sending_without_reply=False,
+        )
+    return await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup, **kwargs)
+
+
 async def publish_or_update_table(
     session: AsyncSession, bot: Bot, jam: Jam, user_id: int | None = None
 ) -> bool:
-    """Отправляет/обновляет карточку таблицы. True при успехе."""
+    """Отправляет/обновляет карточку таблицы. True при успехе.
+
+    Если задан пост для комментариев (DISCUSSION_POST_ID в .env или id поста,
+    автоматически запомненный из ленты группы) — таблица публикуется
+    КОММЕНТАРИЕМ под этим постом; иначе обычным сообщением в чат.
+    """
     text = build_table_text(jam)
     markup = build_table_keyboard(jam, user_id=user_id)
+    comment_to = _comment_to()
 
     if jam.message_id is None:
         try:
-            msg = await bot.send_message(
-                chat_id=jam.chat_id, text=text, reply_markup=markup
-            )
+            msg = await _send_table(bot, jam.chat_id, text, markup, comment_to)
         except TelegramRetryAfter as e:
             logger.warning(f"Таблица не опубликована (flood control): {e}")
             return False
         except TelegramAPIError as e:
+            # Комментарий не приняли (например, в группе отключены комментарии
+            # или пост недоступен боту) — один раз пробуем обычным сообщением.
+            if comment_to and "message_to_comment_not_found" in str(e).lower():
+                logger.warning("Комментарий к посту невозможен — публикую как сообщение в чат")
+                try:
+                    msg = await _send_table(bot, jam.chat_id, text, markup, None)
+                except TelegramAPIError as e2:
+                    logger.error(f"Не удалось опубликовать таблицу: {e2}")
+                    return False
+                await repo.set_jam_message(session, jam.id, msg.message_id)
+                return True
             if is_chat_migrated_error(e) and await _fix_migrated_chat(session, jam, e):
                 try:
-                    msg = await bot.send_message(
-                        chat_id=jam.chat_id, text=text, reply_markup=markup
-                    )
+                    msg = await _send_table(bot, jam.chat_id, text, markup, _comment_to())
                 except TelegramAPIError as e2:
                     logger.error(f"Публикация в новый чат не удалась: {e2}")
                     return False
@@ -78,7 +120,11 @@ async def publish_or_update_table(
             logger.error(f"Не удалось опубликовать таблицу: {e}")
             return False
         await repo.set_jam_message(session, jam.id, msg.message_id)
-        logger.info(f"Таблица джама {jam.id} опубликована, message_id={msg.message_id}")
+        logger.info(
+            f"Таблица джама {jam.id} опубликована"
+            + (f" комментарием к посту {comment_to}" if comment_to else "")
+            + f", message_id={msg.message_id}"
+        )
         return True
 
     try:
@@ -109,9 +155,7 @@ async def publish_or_update_table(
         if is_chat_migrated_error(e):
             if await _fix_migrated_chat(session, jam, e):
                 try:
-                    msg = await bot.send_message(
-                        chat_id=jam.chat_id, text=text, reply_markup=markup
-                    )
+                    msg = await _send_table(bot, jam.chat_id, text, markup, _comment_to())
                 except TelegramAPIError as e2:
                     logger.error(f"Публикация в новый чат не удалась: {e2}")
                     return False
@@ -124,9 +168,7 @@ async def publish_or_update_table(
         logger.warning(f"edit_message_text не удался ({e}), публикуем новое сообщение")
         # Сообщение могли удалить в чате — шлём новое и запоминаем id
         try:
-            msg = await bot.send_message(
-                chat_id=jam.chat_id, text=text, reply_markup=markup
-            )
+            msg = await _send_table(bot, jam.chat_id, text, markup, _comment_to())
         except TelegramAPIError as e2:
             logger.error(f"Публикация таблицы тоже не удалась: {e2}")
             return False
@@ -181,13 +223,20 @@ async def republish_table_if_broken(session: AsyncSession, bot: Bot) -> bool:
 
     text = build_table_text(jam)
     markup = build_table_keyboard(jam)
+    comment_to = _comment_to()
     try:
-        new_msg = await bot.send_message(
-            chat_id=jam.chat_id, text=text, reply_markup=markup
-        )
+        new_msg = await _send_table(bot, jam.chat_id, text, markup, comment_to)
     except TelegramAPIError as e:
-        logger.error(f"Не удалось переопубликовать таблицу: {e}")
-        return False
+        if comment_to and "message_to_comment_not_found" in str(e).lower():
+            logger.warning("Комментарий к посту невозможен — републикую сообщением в чат")
+            try:
+                new_msg = await _send_table(bot, jam.chat_id, text, markup, None)
+            except TelegramAPIError as e2:
+                logger.error(f"Не удалось переопубликовать таблицу: {e2}")
+                return False
+        else:
+            logger.error(f"Не удалось переопубликовать таблицу: {e}")
+            return False
     await repo.set_jam_message(session, jam.id, new_msg.message_id)
     await session.commit()
     logger.info(

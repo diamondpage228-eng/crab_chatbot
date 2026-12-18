@@ -61,10 +61,17 @@ async def main() -> None:
             upd = getattr(event, "update", None) or event
             for attr in ("message", "edited_message", "callback_query"):
                 sub = getattr(upd, attr, None)
-                chat = getattr(sub, "chat", None) if sub is not None else None
+                if sub is None:
+                    continue
+                chat = getattr(sub, "chat", None)
                 if chat is not None and getattr(chat, "id", None) is not None:
                     remember_chat_id(chat.id)
-                    break
+                # Кэш id поста канала для публикации таблицы комментарием
+                from app.utils.chatid import remember_discussion_message
+
+                if attr in ("message", "edited_message"):
+                    remember_discussion_message(sub)
+                break
         except Exception:
             pass
         return await handler(event, data)

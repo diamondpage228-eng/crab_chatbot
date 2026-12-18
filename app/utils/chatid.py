@@ -16,6 +16,8 @@ _MIGRATED_MARKERS = (
 
 # Последний виденный id группового чата из входящих апдейтов (глобальный кэш).
 _last_group_chat_id: int | None = None
+# Последний виденный idDiscussionMessage (для публикации таблиц комментариями).
+_last_discussion_msg_id: int | None = None
 
 
 def remember_chat_id(chat_id: int | None) -> None:
@@ -31,6 +33,38 @@ def remember_chat_id(chat_id: int | None) -> None:
 
 def last_group_chat_id() -> int | None:
     return _last_group_chat_id
+
+
+def remember_discussion_message(message) -> None:
+    """Запоминаем idDiscussionMessage из постов обсуждаемой супергруппы.
+
+    Нужен для публикации таблицы КОММЕНТАРИЕМ под постом: чтобы оставить
+    комментарий, Telegram требует (chat_id, message_id) исходного поста канала.
+    Когда бот видит в групповом чате сообщение-пересылку поста (forward_origin
+    типа CHANNEL_FORWARDED), его forward_origin.message_id — это id поста в
+    КАНАЛЕ, а chat.id самой группы — чат обсуждений. Пара (чат, id поста)
+    годится для send_message(comment_to=...).
+    """
+    global _last_discussion_msg_id
+    try:
+        chat = getattr(message, "chat", None)
+        if chat is None or getattr(chat, "id", None) is None or chat.id >= 0:
+            return
+        origin = getattr(message, "forward_origin", None)
+        if origin is None:
+            return
+        # Только пересланные посты каналов (TYPE_CHANNEL_FORWARDED == 'channel')
+        if getattr(origin, "type", None) != "channel":
+            return
+        mid = getattr(origin, "message_id", None)
+        if mid:
+            _last_discussion_msg_id = int(mid)
+    except Exception:  # noqa: BLE001 — кэш не должен ронять бота
+        pass
+
+
+def last_discussion_message_id() -> int | None:
+    return _last_discussion_msg_id
 
 
 def is_chat_migrated_error(exc: BaseException) -> bool:

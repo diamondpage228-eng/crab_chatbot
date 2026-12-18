@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message
+from loguru import logger
 
 from app.config import get_settings
 from app.db import repository as repo
@@ -22,6 +24,8 @@ router = Router(name="admin")
 ADMIN_HELP_TEXT = (
     "🛠 <b>Админ-команды</b>\n\n"
     "/gen — создать джем на ближайшую пятницу и опубликовать таблицу в чат\n"
+    "/gen comment — то же, но таблица комментарием под постом канала\n"
+    "/setpost — задать пост для таблицы-комментария (реплаем на пост канала)\n"
     "/refresh — принудительно обновить таблицу (+починка задублированных броней)\n"
     "/sync — заново опубликовать таблицу с кнопками (если в чате видно только текст без кнопок)\n"
     "/slots — список занятых слотов с id (кто, когда, инструмент)\n"
@@ -95,20 +99,123 @@ async def cmd_chatid(message: Message) -> None:
 
 @router.message(Command("gen"))
 async def cmd_gen(message: Message) -> None:
-    """Сгенерировать слоты на ближайшую пятницу и опубликовать таблицу."""
+    """Сгенерировать слоты на ближайшую пятницу и опубликовать таблицу.
+
+    /gen — таблица обычным сообщением в чат (пост для комментариев игнорируется).
+    /gen comment (или /gen коммент) — таблица комментарием под последним постом
+        канала (id поста берётся из DISCUSSION_POST_ID в .env или
+        автоматически из ленты группы; см. /setpost).
+    """
     if not _is_admin(message):
         await message.answer("⛔ Доступ только для админов.")
         return
     from app.db.engine import session_scope
+
+    text = (message.text or "")
+    parts = text.split(maxsplit=1)
+    want_comment = len(parts) > 1 and parts[1].strip().lower() in ("comment", "коммент", "под")
 
     async with session_scope() as session:
         jam = await generate_friday_jam(session, message.bot)
         if jam is None:
             await message.answer("❌ Не удалось создать джем (см. логи).")
             return
+        if want_comment:
+            ok = await publish_as_comment(session, message.bot, jam)
+            await message.answer(
+                "✅ Джем создан, таблица опубликована комментарием под постом."
+                if ok
+                else "⚠️ Джем создан, но комментарий не удался — публикацию см. в логах/чате."
+            )
+            return
         await message.answer(
             f"✅ Джем #{jam.id} создан: {describe_next_friday()}\nТаблица опубликована в чат."
         )
+
+
+async def publish_as_comment(session, bot, jam) -> bool:
+    """Опубликовать таблицу активного джама КОММЕНТАРИЕМ под постом канала."""
+    from app.services.table import build_table_keyboard, build_table_text
+    from app.utils.chatid import last_discussion_message_id
+    from app.config import get_settings
+
+    post_id = get_settings().discussion_post_id or last_discussion_message_id()
+    if not post_id:
+        return False
+    from aiogram.types import ReplyParameters
+
+    try:
+        msg = await bot.send_message(
+            chat_id=jam.chat_id,
+            text=build_table_text(jam),
+            reply_markup=build_table_keyboard(jam),
+            reply_parameters=ReplyParameters(
+                message_id=int(post_id),
+                comment_to=int(post_id),
+                allow_sending_without_reply=False,
+            ),
+        )
+    except TelegramAPIError as e:
+        logger.error(f"Публикация таблицы комментарием не удалась: {e}")
+        return False
+    await repo.set_jam_message(session, jam.id, msg.message_id)
+    await session.commit()
+    logger.info(
+        f"Таблица джама {jam.id} опубликована комментарием к посту {post_id}, "
+        f"message_id={msg.message_id}"
+    )
+    return True
+
+
+@router.message(Command("setpost"))
+async def cmd_setpost(message: Message) -> None:
+    """Запомнить пост, под которым публиковать таблицу-комментарий.
+
+    Ответьте /setpost на пост канала в групповом чате (бот увидит id поста
+    через forward_origin) — id сохранится до перезапуска; чтобы закрепить
+    навсегда, пропишите его в .env как DISCUSSION_POST_ID.
+    """
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ только для админов.")
+        return
+    from app.utils.chatid import (
+        last_discussion_message_id,
+        remember_discussion_message,
+    )
+
+    # Если команда отправлена реплаем на пост канала — берём id из него
+    origin = getattr(message.reply_to_message, "forward_origin", None) if message.reply_to_message else None
+    if origin is not None and getattr(origin, "type", None) == "channel":
+        fake = type("M", (), {"chat": message.chat, "forward_origin": origin})()
+        remember_discussion_message(fake)
+    pid = last_discussion_message_id()
+    if pid is None:
+        await message.answer(
+            "🤷 Не вижу id поста. Отправь /setpost реплаем (ответом) на нужный пост канала "
+            "в этом чате.\n\nЛибо возьми ссылку вида t.me/c/<...>/POST_ID и пропиши POST_ID "
+            "в .env: DISCUSSION_POST_ID=<id>."
+        )
+        return
+    ok = await publish_as_comment_now(message, pid)
+    await message.answer(
+        f"📌 Пост запомнен: <code>{pid}</code>.\n"
+        + ("✅ Таблица перепубликована комментарием под этим постом."
+           if ok else "⚠️ Комментарий сейчас опубликовать не удалось (см. логи).")
+        + "\nЧтобы не терять настройку после рестарта, добавь в .env:\n"
+          f"<code>DISCUSSION_POST_ID={pid}</code>"
+    )
+
+
+async def publish_as_comment_now(message: Message, post_id: int) -> bool:
+    from app.db.engine import session_scope
+    from app.db import repository as repo
+
+    async with session_scope() as session:
+        jam = await repo.get_active_jam(session)
+        if jam is None:
+            return False
+        fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
+        return await publish_as_comment(session, message.bot, fresh or jam)
 
 
 @router.message(Command("refresh"))
