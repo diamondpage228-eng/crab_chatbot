@@ -53,9 +53,29 @@ def _comment_to() -> int | None:
     return get_settings().discussion_post_id or last_discussion_message_id()
 
 
+# Ошибки Telegram, означающие «комментарий к этому посту невозможен/не найден».
+# Важно: реальный текст ошибки — "message to comment not found" (через пробелы),
+# а не "message_to_comment_not_found", поэтому сравниваем нормализованно.
+_COMMENT_REJECTED_MARKERS = (
+    "messagetocommentnotfound",
+    "messagetoeditnotfound",
+)
+
+
+def _is_comment_rejected(exc: BaseException) -> bool:
+    s = str(exc).lower().replace("_", "").replace(" ", "")
+    return any(m in s for m in _COMMENT_REJECTED_MARKERS)
+
+
 async def _send_table(
     bot: Bot, chat_id: int, text: str, markup, comment_to: int | None = None
 ):
+    """Отправка таблицы; если задан comment_to — комментарием под постом канала.
+
+    Каждая ошибка комментария подробно логируется с тегом [comment]
+    (тип/код/method/chat_id/post_id/context) и сопровождается
+    человекочитаемым разбором причины.
+    """
     kwargs = {}
     if comment_to:
         # Комментарий под постом канала: reply_parameters.comment_to.
@@ -66,12 +86,32 @@ async def _send_table(
         # перехватит её и опубликует таблицу обычным сообщением.
         from aiogram.types import ReplyParameters
 
+        logger.debug(
+            f"[comment] send_message(comment_to): chat_id={chat_id}, post_id={comment_to}"
+        )
         kwargs["reply_parameters"] = ReplyParameters(
             message_id=int(comment_to),
             comment_to=int(comment_to),
             allow_sending_without_reply=False,
         )
-    return await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup, **kwargs)
+    try:
+        return await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup, **kwargs)
+    except TelegramAPIError as e:
+        if comment_to:
+            from app.utils.comment_err import describe_comment_error
+
+            logger.error(
+                f"[comment] ОШИБКА отправки комментария (publish_or_update_table):\n"
+                f"  exception : {type(e).__name__}\n"
+                f"  status    : {getattr(e, 'status_code', None)}\n"
+                f"  method    : {getattr(e, 'method', None)}\n"
+                f"  chat_id   : {chat_id}\n"
+                f"  post_id   : {comment_to}\n"
+                f"  context   : {getattr(e, 'context', None)!r}\n"
+                f"  message   : {e}"
+            )
+            logger.warning(f"[comment] Разбор: {describe_comment_error(e, chat_id=chat_id, post_id=comment_to)}")
+        raise
 
 
 async def publish_or_update_table(
@@ -96,8 +136,11 @@ async def publish_or_update_table(
         except TelegramAPIError as e:
             # Комментарий не приняли (например, в группе отключены комментарии
             # или пост недоступен боту) — один раз пробуем обычным сообщением.
-            if comment_to and "message_to_comment_not_found" in str(e).lower():
-                logger.warning("Комментарий к посту невозможен — публикую как сообщение в чат")
+            if comment_to and _is_comment_rejected(e):
+                logger.warning(
+                    f"[comment] Комментарий отклонён ({e}) — фолбэк: публикую таблицу "
+                    f"обычным сообщением в чат"
+                )
                 try:
                     msg = await _send_table(bot, jam.chat_id, text, markup, None)
                 except TelegramAPIError as e2:
@@ -227,8 +270,11 @@ async def republish_table_if_broken(session: AsyncSession, bot: Bot) -> bool:
     try:
         new_msg = await _send_table(bot, jam.chat_id, text, markup, comment_to)
     except TelegramAPIError as e:
-        if comment_to and "message_to_comment_not_found" in str(e).lower():
-            logger.warning("Комментарий к посту невозможен — републикую сообщением в чат")
+        if comment_to and _is_comment_rejected(e):
+            logger.warning(
+                f"[comment] Комментарий отклонён при републикации ({e}) — "
+                f"фолбэк: публикую таблицу обычным сообщением в чат"
+            )
             try:
                 new_msg = await _send_table(bot, jam.chat_id, text, markup, None)
             except TelegramAPIError as e2:

@@ -121,7 +121,16 @@ async def cmd_gen(message: Message) -> None:
             await message.answer("❌ Не удалось создать джем (см. логи).")
             return
         if want_comment:
-            ok = await publish_as_comment(session, message.bot, jam)
+            try:
+                ok = await publish_as_comment(session, message.bot, jam)
+            except CommentPublishError as e:
+                # Подробное объяснение уже в логах ([comment] ...), показываем админу
+                await message.answer(
+                    "⚠️ Джем создан, но таблицу комментарием опубликовать не удалось.\n\n"
+                    + e.explanation
+                    + "\n\nТаблица обычным сообщением не публиковалась. После починки — /gen comment ещё раз."
+                )
+                return
             await message.answer(
                 "✅ Джем создан, таблица опубликована комментарием под постом."
                 if ok
@@ -133,22 +142,28 @@ async def cmd_gen(message: Message) -> None:
         )
 
 
-async def publish_as_comment(session, bot, jam) -> bool:
-    """Опубликовать таблицу активного джама КОММЕНТАРИЕМ под постом канала."""
-    from app.services.table import build_table_keyboard, build_table_text
-    from app.utils.chatid import last_discussion_message_id
-    from app.config import get_settings
+class CommentPublishError(Exception):
+    """Ошибка публикации комментария с готовым человекочитаемым объяснением (HTML)."""
 
-    post_id = get_settings().discussion_post_id or last_discussion_message_id()
-    if not post_id:
-        return False
+    def __init__(self, explanation: str) -> None:
+        super().__init__(explanation)
+        self.explanation = explanation
+
+
+async def _try_send_comment(bot, chat_id: int, text: str, markup, post_id: int):
+    """Одна попытка отправить комментарий. Логирует КАЖДУЮ ошибку подробно."""
     from aiogram.types import ReplyParameters
+    from app.utils.comment_err import describe_comment_error
 
+    logger.debug(
+        f"[comment] send_message: chat_id={chat_id}, comment_to={post_id}, "
+        f"text_len={len(text)}"
+    )
     try:
         msg = await bot.send_message(
-            chat_id=jam.chat_id,
-            text=build_table_text(jam),
-            reply_markup=build_table_keyboard(jam),
+            chat_id=chat_id,
+            text=text,
+            reply_markup=markup,
             reply_parameters=ReplyParameters(
                 message_id=int(post_id),
                 comment_to=int(post_id),
@@ -156,8 +171,69 @@ async def publish_as_comment(session, bot, jam) -> bool:
             ),
         )
     except TelegramAPIError as e:
-        logger.error(f"Публикация таблицы комментарием не удалась: {e}")
-        return False
+        # Полный дамп в логи: тип ошибки, код, description, context
+        exc_type = type(e).__name__
+        code = getattr(e, "status_code", None)
+        method = getattr(e, "method", None)
+        ctx = getattr(e, "context", None)  # aiogram: Chat/Message из контекста
+        logger.error(
+            f"[comment] ОШИБКА Telegram API при отправке комментария:\n"
+            f"  exception : {exc_type}\n"
+            f"  method    : {method}\n"
+            f"  status    : {code}\n"
+            f"  chat_id   : {chat_id}\n"
+            f"  post_id   : {post_id}\n"
+            f"  context   : {ctx!r}\n"
+            f"  message   : {e}"
+        )
+        raise CommentPublishError(
+            describe_comment_error(e, chat_id=chat_id, post_id=post_id)
+        ) from e
+    logger.info(
+        f"[comment] Комментарий отправлен: chat_id={chat_id}, post_id={post_id}, "
+        f"comment_message_id={msg.message_id}"
+    )
+    return msg
+
+
+async def publish_as_comment(session, bot, jam) -> bool:
+    """Опубликовать таблицу активного джама КОММЕНТАРИЕМ под постом канала.
+
+    Возвращает True при успехе; при неудаче пишет подробный лог и бросает
+    CommentPublishError с человекочитаемым объяснением (ловить вызывающему коду,
+    если хочется показать админу причину прямо в чате).
+    """
+    from app.services.table import build_table_keyboard, build_table_text
+    from app.utils.chatid import last_discussion_message_id
+    from app.config import get_settings
+
+    settings = get_settings()
+    env_post = settings.discussion_post_id
+    cached_post = last_discussion_message_id()
+    post_id = env_post or cached_post
+    logger.info(
+        f"[comment] Публикация таблицы джама {jam.id}: chat_id={jam.chat_id}, "
+        f"post_id={post_id} (источник: "
+        + ("DISCUSSION_POST_ID=.env" if env_post else ("кэш ленты (/setpost)" if cached_post else "нет"))
+        + ")"
+    )
+    if not post_id:
+        logger.error(
+            "[comment] Пост для комментария НЕ ЗАДАН: DISCUSSION_POST_ID пуст в .env "
+            "и в кэше нет id поста из ленты. Задай командой /setpost (реплаем на пост канала)."
+        )
+        raise CommentPublishError(
+            "🧾 <b>Ошибка комментария</b>\n"
+            "<b>Причина:</b> не задан пост, под которым писать комментарий — "
+            "ни в .env (<code>DISCUSSION_POST_ID</code>), ни в кэше из ленты.\n\n"
+            "<b>Что делать:</b>\n"
+            "1. Ответь <code>/setpost</code> (реплаем) на нужный пост канала в группе.\n"
+            "2. Либо добавь в .env строку <code>DISCUSSION_POST_ID=&lt;id поста&gt;</code> "
+            "и перезапусти бота."
+        )
+    msg = await _try_send_comment(
+        bot, jam.chat_id, build_table_text(jam), build_table_keyboard(jam), post_id
+    )
     await repo.set_jam_message(session, jam.id, msg.message_id)
     await session.commit()
     logger.info(
@@ -196,11 +272,17 @@ async def cmd_setpost(message: Message) -> None:
             "в .env: DISCUSSION_POST_ID=<id>."
         )
         return
-    ok = await publish_as_comment_now(message, pid)
+    logger.info(f"[comment] /setpost: пост запомнен pid={pid}, пробую перепубликовать таблицу")
+    try:
+        ok = await publish_as_comment_now(message, pid)
+        err_text = ""
+    except CommentPublishError as e:
+        ok = False
+        err_text = "\n\n" + e.explanation
     await message.answer(
         f"📌 Пост запомнен: <code>{pid}</code>.\n"
         + ("✅ Таблица перепубликована комментарием под этим постом."
-           if ok else "⚠️ Комментарий сейчас опубликовать не удалось (см. логи).")
+           if ok else "⚠️ Комментарий сейчас опубликовать не удалось." + err_text)
         + "\nЧтобы не терять настройку после рестарта, добавь в .env:\n"
           f"<code>DISCUSSION_POST_ID={pid}</code>"
     )
@@ -213,6 +295,7 @@ async def publish_as_comment_now(message: Message, post_id: int) -> bool:
     async with session_scope() as session:
         jam = await repo.get_active_jam(session)
         if jam is None:
+            logger.warning("[comment] /setpost: активного джема нет — нечего публиковать комментарием")
             return False
         fresh = await repo.get_jam_with_fresh_slots(session, jam.id)
         return await publish_as_comment(session, message.bot, fresh or jam)
