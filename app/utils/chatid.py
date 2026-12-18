@@ -67,6 +67,56 @@ def last_discussion_message_id() -> int | None:
     return _last_discussion_msg_id
 
 
+def set_discussion_post(pid: int) -> None:
+    """Закрепить id поста канала в кэше (например, после авто-поиска)."""
+    global _last_discussion_msg_id
+    if pid:
+        _last_discussion_msg_id = int(pid)
+
+
+def link_chat_id_to_channel_chat_id(link_chat_id: int) -> int | None:
+    """Из link chat id (обсуждения) сделать id канала формата -100xxxxxxxxxx.
+
+    Ссылки вида t.me/c/<XXXX>/N содержат "link chat id" без знака и без
+    префикса 100; реальный id супергрупп/каналов = -(100 * 10**10 + link).
+    Возвращает None, если число не похоже на link chat id.
+    """
+    try:
+        n = abs(int(link_chat_id))
+    except (TypeError, ValueError):
+        return None
+    # link chat id у каналов ~ 8..11 цифр; настоящие id начинаются с 100...
+    s = str(n)
+    if s.startswith("100"):
+        return -n
+    if len(s) <= 11:
+        return -(10_000_000_000 + n)
+    return None
+
+
+def parse_tme_link(url: str | None) -> tuple[int | None, int | None]:
+    """Разобрать ссылку на пост Telegram.
+
+    Возвращает (chat_id, message_id) или (None, None).
+    Поддерживаются форматы:
+      https://t.me/c/1234567890/42          -> (-1001234567890, 42)
+      https://t.me/-1001234567890/42        -> (-1001234567890, 42)
+      https://t.me/channelname/42           -> ("@channelname", 42) — username
+    """
+    if not url:
+        return (None, None)
+    m = re.search(r"t\.me/(?:c/)?([^/?#]+)/(\d+)", url)
+    if not m:
+        return (None, None)
+    chat_part, msg_part = m.group(1), int(m.group(2))
+    if chat_part.isdigit():
+        cid = int(chat_part)
+        if str(cid).startswith("100"):
+            return (-cid, msg_part)
+        return (link_chat_id_to_channel_chat_id(cid), msg_part)
+    return (("@" + chat_part), msg_part)
+
+
 def is_chat_migrated_error(exc: BaseException) -> bool:
     """True, если ошибка Telegram вызвана миграцией группы в супергруппу."""
     s = str(exc).lower()

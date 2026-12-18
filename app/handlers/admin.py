@@ -25,7 +25,8 @@ ADMIN_HELP_TEXT = (
     "🛠 <b>Админ-команды</b>\n\n"
     "/gen — создать джем на ближайшую пятницу и опубликовать таблицу в чат\n"
     "/gen comment — то же, но таблица комментарием под постом канала\n"
-    "/setpost — задать пост для таблицы-комментария (реплаем на пост канала)\n"
+    "/setpost — задать пост для таблицы-комментария: реплаем на пост, "
+    "ссылкой /setpost t.me/c/.../N или пусто (авто-поиск последнего поста канала)\n"
     "/refresh — принудительно обновить таблицу (+починка задублированных броней)\n"
     "/sync — заново опубликовать таблицу с кнопками (если в чате видно только текст без кнопок)\n"
     "/slots — список занятых слотов с id (кто, когда, инструмент)\n"
@@ -205,30 +206,46 @@ async def publish_as_comment(session, bot, jam) -> bool:
     """
     from app.services.table import build_table_keyboard, build_table_text
     from app.utils.chatid import last_discussion_message_id
+    from app.utils.findpost import find_last_channel_post
     from app.config import get_settings
 
     settings = get_settings()
     env_post = settings.discussion_post_id
     cached_post = last_discussion_message_id()
     post_id = env_post or cached_post
+    source = (
+        "DISCUSSION_POST_ID=.env"
+        if env_post
+        else ("кэш (/setpost, авто-поиск или файл)" if cached_post else "нет")
+    )
+    if not post_id:
+        # Авто-поиск: последний пост привязанного канала через linked_chat_id.
+        try:
+            post_id = await find_last_channel_post(bot, jam.chat_id)
+        except Exception as e:  # noqa: BLE001 — поиск не должен ронять публикацию
+            logger.warning(f"[comment] Авто-поиск поста упал: {type(e).__name__}: {e}")
+        if post_id:
+            source = "авто-поиск последнего поста канала"
     logger.info(
         f"[comment] Публикация таблицы джама {jam.id}: chat_id={jam.chat_id}, "
-        f"post_id={post_id} (источник: "
-        + ("DISCUSSION_POST_ID=.env" if env_post else ("кэш ленты (/setpost)" if cached_post else "нет"))
-        + ")"
+        f"post_id={post_id} (источник: {source})"
     )
     if not post_id:
         logger.error(
-            "[comment] Пост для комментария НЕ ЗАДАН: DISCUSSION_POST_ID пуст в .env "
-            "и в кэше нет id поста из ленты. Задай командой /setpost (реплаем на пост канала)."
+            "[comment] Пост для комментария НЕ НАЙДЕН: DISCUSSION_POST_ID пуст в .env, "
+            "в кэше ничего нет, авто-поиск по linked_chat_id не сработал "
+            "(бот не добавлен в канал?)."
         )
         raise CommentPublishError(
             "🧾 <b>Ошибка комментария</b>\n"
-            "<b>Причина:</b> не задан пост, под которым писать комментарий — "
-            "ни в .env (<code>DISCUSSION_POST_ID</code>), ни в кэше из ленты.\n\n"
+            "<b>Причина:</b> не удалось определить пост, под которым писать "
+            "комментарий: ни в .env (<code>DISCUSSION_POST_ID</code>), ни в кэше, "
+            "ни авто-поиском последнего поста канала.\n\n"
             "<b>Что делать:</b>\n"
-            "1. Ответь <code>/setpost</code> (реплаем) на нужный пост канала в группе.\n"
-            "2. Либо добавь в .env строку <code>DISCUSSION_POST_ID=&lt;id поста&gt;</code> "
+            "1. Добавь бота админом/публикатором в КАНАЛ — тогда он сам найдёт "
+            "последний пост (достаточно один раз).\n"
+            "2. Либо ответь <code>/setpost</code> (реплаем) на нужный пост канала в группе.\n"
+            "3. Либо добавь в .env строку <code>DISCUSSION_POST_ID=&lt;id поста&gt;</code> "
             "и перезапусти бота."
         )
     msg = await _try_send_comment(
@@ -244,35 +261,65 @@ async def publish_as_comment(session, bot, jam) -> bool:
 
 
 @router.message(Command("setpost"))
-async def cmd_setpost(message: Message) -> None:
+async def cmd_setpost(message: Message, command: CommandObject) -> None:
     """Запомнить пост, под которым публиковать таблицу-комментарий.
 
-    Ответьте /setpost на пост канала в групповом чате (бот увидит id поста
-    через forward_origin) — id сохранится до перезапуска; чтобы закрепить
-    навсегда, пропишите его в .env как DISCUSSION_POST_ID.
+    Три способа (приоритет сверху вниз):
+      /setpost https://t.me/c/1234567890/42 — явная ссылка на пост;
+      /setpost реплаем на пост канала       — id возьмётся из forward_origin;
+      /setpost (пусто)                      — авто-поиск последнего поста
+                                              привязанного канала.
     """
     if not _is_admin(message):
         await message.answer("⛔ Доступ только для админов.")
         return
     from app.utils.chatid import (
         last_discussion_message_id,
+        parse_tme_link,
         remember_discussion_message,
+        set_discussion_post,
     )
+    from app.utils.findpost import find_last_channel_post
 
-    # Если команда отправлена реплаем на пост канала — берём id из него
-    origin = getattr(message.reply_to_message, "forward_origin", None) if message.reply_to_message else None
-    if origin is not None and getattr(origin, "type", None) == "channel":
-        fake = type("M", (), {"chat": message.chat, "forward_origin": origin})()
-        remember_discussion_message(fake)
-    pid = last_discussion_message_id()
+    pid = None
+    how = ""
+    args = (command.args or "").strip() if command else ""
+    # 1) аргумент-ссылка t.me/c/.../N
+    if args:
+        link_chat, link_pid = parse_tme_link(args)
+        if link_pid:
+            pid, how = int(link_pid), "из ссылки"
+    # 2) реплей на пересланный пост канала
+    if pid is None:
+        origin = getattr(message.reply_to_message, "forward_origin", None) if message.reply_to_message else None
+        if origin is not None and getattr(origin, "type", None) == "channel":
+            fake = type("M", (), {"chat": message.chat, "forward_origin": origin})()
+            remember_discussion_message(fake)
+            pid, how = last_discussion_message_id(), "из реплея"
+    # 3) авто-поиск последнего поста канала
+    if pid is None:
+        try:
+            pid = await find_last_channel_post(message.bot, message.chat.id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[comment] /setpost: авто-поиск упал: {type(e).__name__}: {e}")
+            pid = None
+        if pid:
+            how = "авто-поиск (последний пост канала)"
     if pid is None:
         await message.answer(
-            "🤷 Не вижу id поста. Отправь /setpost реплаем (ответом) на нужный пост канала "
-            "в этом чате.\n\nЛибо возьми ссылку вида t.me/c/<...>/POST_ID и пропиши POST_ID "
-            "в .env: DISCUSSION_POST_ID=<id>."
+            "🤷 Не удалось определить пост.\n\n"
+            "1. Добавь бота админом/публикатором в КАНАЛ и повтори /setpost — "
+            "он сам найдёт последний пост.\n"
+            "2. Либо отправь /setpost реплаем (ответом) на нужный пост канала в этом чате.\n"
+            "3. Либо пришли ссылку: <code>/setpost https://t.me/c/&lt;chat&gt;/&lt;post_id&gt;</code>\n"
+            "4. Либо пропиши в .env: DISCUSSION_POST_ID=&lt;id&gt;."
         )
         return
-    logger.info(f"[comment] /setpost: пост запомнен pid={pid}, пробую перепубликовать таблицу")
+    set_discussion_post(pid)
+    from app.utils.findpost import persist_pid
+
+    persist_pid(pid)
+    logger.info(f"[comment] /setpost: пост запомнен pid={pid} ({how}), пробую перепубликовать таблицу")
     try:
         ok = await publish_as_comment_now(message, pid)
         err_text = ""
@@ -280,10 +327,10 @@ async def cmd_setpost(message: Message) -> None:
         ok = False
         err_text = "\n\n" + e.explanation
     await message.answer(
-        f"📌 Пост запомнен: <code>{pid}</code>.\n"
+        f"📌 Пост запомнен: <code>{pid}</code> ({how}).\n"
         + ("✅ Таблица перепубликована комментарием под этим постом."
            if ok else "⚠️ Комментарий сейчас опубликовать не удалось." + err_text)
-        + "\nЧтобы не терять настройку после рестарта, добавь в .env:\n"
+        + "\nНастройка сохранена в файл (переживает рестарты). В .env можно закрепить: "
           f"<code>DISCUSSION_POST_ID={pid}</code>"
     )
 

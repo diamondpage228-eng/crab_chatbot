@@ -50,7 +50,14 @@ def _comment_to() -> int | None:
     from app.config import get_settings
     from app.utils.chatid import last_discussion_message_id
 
-    return get_settings().discussion_post_id or last_discussion_message_id()
+    pid = get_settings().discussion_post_id or last_discussion_message_id()
+    if not pid:
+        # первый запуск после рестарта: поднимаем из файла (рядом с БД)
+        from app.utils.findpost import load_persisted_pid, restore_pid_to_cache
+
+        restore_pid_to_cache()
+        pid = last_discussion_message_id()
+    return pid
 
 
 # Ошибки Telegram, означающие «комментарий к этому посту невозможен/не найден».

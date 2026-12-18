@@ -34,6 +34,12 @@ async def main() -> None:
     await init_db()
     logger.info(f"DB ready: {settings.database_url}")
 
+    # Восстанавливаем id поста для таблиц-комментариев из файла (если нашли его
+    # раньше через /setpost или авто-поиск) — до первой публикации при старте.
+    from app.utils.findpost import restore_pid_to_cache
+
+    restore_pid_to_cache()
+
     # Прокси (PROXY_URL) либо прямой IP-фолбэк для api.telegram.org
     # (TELEGRAM_IP_FALLBACK, включён по умолчанию) — см. app/utils/telegram_session.py
     session = build_session(
