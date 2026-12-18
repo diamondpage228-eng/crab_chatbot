@@ -115,7 +115,12 @@ async def find_last_channel_post(bot: Bot, group_chat_id: int) -> int | None:
             f"[comment] Авто-поиск поста: linked_chat_id={link} -> канал {channel_id}"
         )
         if channel_id:
-            msgs = await bot.get_messages(channel_id, message_ids=[-1])
+            # В aiogram 3.x метод get_messages доступен через Chat对象, а не Bot
+            # Правильный вызов: chat.get_messages(limit=1) или bot.chat.get_messages
+            from aiogram.types import Chat
+            
+            channel_chat = Chat(id=channel_id, type="channel")
+            msgs = await channel_chat.get_messages(bot, limit=1)
             msg = msgs[0] if msgs else None
             if msg is not None and _is_fresh(msg):
                 pid = int(msg.message_id)
@@ -131,7 +136,7 @@ async def find_last_channel_post(bot: Bot, group_chat_id: int) -> int | None:
     except Exception as e:  # noqa: BLE001
         logger.warning(
             f"[comment] Авто-поиск через linked_chat_id не удался ({type(e).__name__}): {e}. "
-            "Частая причина: бот не добавлен в канал админом."
+            "Частая причина: бот не добавлен в канал админом или ошибка API."
         )
 
     # --- способ 2: ссылка t.me/c/... в тексте команды ---
